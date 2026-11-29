@@ -120,7 +120,7 @@ jobs:
           mode: replace
           body: |-
             Android tests and build started.
-            [Workflow run](${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }})
+            [Workflow run](${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }})
       - name: Update TestFlight PR status
         uses: ./control/actions/pr-status-comment
         with:
@@ -132,7 +132,7 @@ jobs:
           mode: replace
           body: |-
             Staging TestFlight build ${{ steps.version.outputs.build_number }} started.
-            [Workflow run](${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }})
+            [Workflow run](${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }})
       - name: Upload sealed log
         if: always()
         uses: actions/upload-artifact@v7
@@ -284,7 +284,7 @@ jobs:
             ${{ needs.prepare.outputs.title }}
             ${{ needs.prepare.outputs.pr_url }}
             Source commit: ${{ needs.prepare.outputs.sha }}
-            [Workflow run](${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }})
+            [Workflow run](${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }})
         id: release
       - name: Remove generated local properties
         if: ${{ always() && steps.properties.outputs.created == 'true' }}
@@ -879,7 +879,7 @@ jobs:
           mode: upsert
           body: |-
             ${{ needs.android.outputs.url != '' && format('Debug APK is ready: {0}', needs.android.outputs.url) || format('Android tests, build or publishing failed: {0}.', needs.android.result) }}
-            ${{ needs.android.outputs.url == '' && format('[Workflow run]({0}/{1}/actions/runs/{2})', github.server_url, github.repository, github.run_id) || '' }}
+            ${{ needs.android.outputs.url == '' && format('[Workflow run](https://ci.lascade.com/?repo=actions&run={0}&attempt={1})', github.run_id, github.run_attempt) || '' }}
         if: ${{ !cancelled() && needs.prepare.outputs.repo != '' }}
       - name: Notify Telegram of Android result
         uses: ./control/actions/telegram-notify
@@ -894,7 +894,7 @@ jobs:
           pr-url: ${{ needs.prepare.outputs.pr_url }}
           link: ${{ needs.android.outputs.url }}
           results: "${{ format('Tests, build and publish: {0}', needs.android.result) }}"
-          run-url: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+          run-url: ${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }}
           github-token: ${{ github.token }}
         if: ${{ !cancelled() }}
       - name: Update TestFlight PR status
@@ -908,7 +908,7 @@ jobs:
           mode: upsert
           body: |-
             ${{ needs['ios-publish'].outputs.uploaded == 'true' && format('TestFlight {0} uploaded; Apple processing is pending. Internal testers receive it automatically when processing completes.', needs.prepare.outputs.build_number) || format('TestFlight {0} failed or was withheld. Android tests: {1}; iOS build: {2}; TestFlight upload: {3}.', needs.prepare.outputs.build_number, needs.android.result, needs['ios-build'].result, needs['ios-publish'].result) }}
-            ${{ needs['ios-publish'].outputs.uploaded != 'true' && format('[Workflow run]({0}/{1}/actions/runs/{2})', github.server_url, github.repository, github.run_id) || '' }}
+            ${{ needs['ios-publish'].outputs.uploaded != 'true' && format('[Workflow run](https://ci.lascade.com/?repo=actions&run={0}&attempt={1})', github.run_id, github.run_attempt) || '' }}
         if: ${{ !cancelled() && needs.prepare.outputs.repo != '' }}
       - name: Notify Telegram of TestFlight result
         uses: ./control/actions/telegram-notify
@@ -923,7 +923,7 @@ jobs:
           pr-url: ${{ needs.prepare.outputs.pr_url }}
           build-number: ${{ needs.prepare.outputs.build_number }}
           results: "${{ format('Android tests: {0} · iOS build: {1} · TestFlight upload: {2}', needs.android.result, needs['ios-build'].result, needs['ios-publish'].result) }}"
-          run-url: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+          run-url: ${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }}
           github-token: ${{ github.token }}
         if: ${{ !cancelled() }}
       - name: Upload sealed log

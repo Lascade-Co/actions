@@ -374,7 +374,7 @@ jobs:
           <b>App:</b> ${APP_NAME}
           <b>Repo:</b> <code>${{ github.event.client_payload.repo }}</code>
 
-          <a href="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}">View logs</a>
+          <a href="https://ci.lascade.com/?repo=actions&amp;run=${{ github.run_id }}&amp;attempt=${{ github.run_attempt }}">View logs</a>
           MSG
           )"
 

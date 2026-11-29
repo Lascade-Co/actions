@@ -268,7 +268,7 @@ class TelegramTests(unittest.TestCase):
 
     FIELDS = {'repo': 'Lascade-Co/app', 'branch': 'feat/<x>', 'title': 'Fix & ship', 'pr_url': 'https://github.com/Lascade-Co/app/pull/7',
               'link': 'https://github.com/Lascade-Co/app/releases/tag/debug-pr-7', 'build_number': '410.12',
-              'results': 'Check: success · Build: failure · Publish: skipped', 'run_url': 'https://github.com/Lascade-Co/actions/actions/runs/9'}
+              'results': 'Check: success · Build: failure · Publish: skipped', 'run_url': 'https://ci.lascade.com/?repo=actions&run=9&attempt=2'}
 
     def test_success_links_the_artifact_and_never_the_workflow_run(self):
         android = telegram_notify.compose('android', 'success', self.FIELDS)
@@ -276,10 +276,10 @@ class TelegramTests(unittest.TestCase):
         self.assertIn('<code>feat/&lt;x&gt;</code>', android)
         self.assertIn('>Fix &amp; ship</a>', android)
         self.assertIn('href="https://github.com/Lascade-Co/app/releases/tag/debug-pr-7"', android)
-        self.assertNotIn('actions/runs', android)
+        self.assertNotIn('ci.lascade.com', android)
         testflight = telegram_notify.compose('testflight', 'success', self.FIELDS)
         self.assertIn('<b>TestFlight 410.12 ready</b>', testflight)
-        self.assertNotIn('actions/runs', testflight)
+        self.assertNotIn('ci.lascade.com', testflight)
 
     def test_failure_points_at_job_step_and_first_error_with_the_run_link(self):
         details = [{'job': 'ios-publish', 'steps': ['Upload <IPA>'], 'errors': ['Invalid bundle & more']}]
@@ -288,10 +288,10 @@ class TelegramTests(unittest.TestCase):
         self.assertIn('Check: success · Build: failure · Publish: skipped', message)
         self.assertIn('• <b>ios-publish</b> › Upload &lt;IPA&gt;', message)
         self.assertIn('<code>Invalid bundle &amp; more</code>', message)
-        self.assertIn('href="https://github.com/Lascade-Co/actions/actions/runs/9"', message)
+        self.assertIn('href="https://ci.lascade.com/?repo=actions&amp;run=9&amp;attempt=2"', message)
         withheld = telegram_notify.compose('android', 'withheld', self.FIELDS)
         self.assertIn('🔧', withheld)
-        self.assertNotIn('actions/runs', withheld)
+        self.assertNotIn('ci.lascade.com', withheld)
 
     def test_failure_details_keep_one_short_pointer_and_skip_generic_exits(self):
         jobs = {'jobs': [

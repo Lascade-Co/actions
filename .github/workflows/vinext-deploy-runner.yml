@@ -95,7 +95,7 @@ jobs:
           PLAN_JSON: ${{ steps.prepare.outputs.plan }}
           GH_TOKEN: ${{ steps.status-token.outputs.token }}
           STATUS_STATE: pending
-          STATUS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
         run: node control/scripts/vinext/cli.mjs status
 
       # vinext/preview is a required check, so a PR that fails before the deploy
@@ -108,8 +108,8 @@ jobs:
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
           GH_TOKEN: ${{ steps.status-token.outputs.token }}
           STATUS_STATE: failure
-          STATUS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
+          RUN_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
           COMMENT_MODE: update-only
           # The comment is matched by this app's bot login, <app-slug>[bot].
           APP_SLUG: ${{ steps.status-token.outputs.app-slug }}
@@ -412,7 +412,7 @@ jobs:
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
           GH_TOKEN: ${{ steps.source-token.outputs.token }}
           STATUS_STATE: ${{ needs.build.result == 'success' && (steps.deploy.outcome == 'success' || steps.deploy_pr.outcome == 'success') && 'success' || 'failure' }}
-          STATUS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
           DEPLOY_STATE: ${{ steps.deploy.outputs.state || steps.deploy_pr.outputs.state }}
         run: node control/scripts/vinext/cli.mjs status
 
@@ -425,7 +425,7 @@ jobs:
           STATUS_STATE: ${{ needs.build.result == 'success' && steps.deploy_pr.outcome == 'success' && 'success' || 'failure' }}
           DEPLOY_STATE: ${{ steps.deploy_pr.outputs.state }}
           PREVIEW_URL: ${{ steps.deploy_pr.outputs.preview_url }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
           APP_SLUG: ${{ steps.source-token.outputs.app-slug }}
         run: node control/scripts/vinext/cli.mjs comment
 
@@ -593,7 +593,7 @@ jobs:
           GH_TOKEN: ${{ steps.source-token.outputs.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           WRANGLER_BIN: ${{ runner.temp }}/vinext-tools/node_modules/wrangler/bin/wrangler.js
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
           APP_SLUG: ${{ steps.source-token.outputs.app-slug }}
         run: node control/scripts/vinext/cli.mjs cleanup
 

@@ -922,7 +922,7 @@ jobs:
           title: ${{ format('{0} ({1})', needs.prepare.outputs.tag, needs.prepare.outputs.build_number) }}
           link: ${{ format('{0}/{1}/releases/tag/{2}', github.server_url, needs.prepare.outputs.repo, needs.prepare.outputs.tag) }}
           results: "${{ format('prepare: {0} · Android: {1} · iOS: {2} · release: {3}', needs.prepare.result, needs.android.result, needs['ios-build'].result, needs.release.result) }}"
-          run-url: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+          run-url: ${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }}
           github-token: ${{ github.token }}
       - name: Upload sealed log
         if: always()

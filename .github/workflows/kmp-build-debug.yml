@@ -100,7 +100,7 @@ jobs:
           mode: replace
           body: |-
             Android checks and build started.
-            [Workflow run](${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }})
+            [Workflow run](${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }})
       - name: Update TestFlight PR status
         uses: ./control/actions/pr-status-comment
         with:
@@ -112,7 +112,7 @@ jobs:
           mode: replace
           body: |-
             Staging TestFlight build ${{ steps.version.outputs.build_number }} started.
-            [Workflow run](${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }})
+            [Workflow run](${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }})
       - name: Upload sealed log
         if: always()
         uses: actions/upload-artifact@v7
@@ -291,7 +291,7 @@ jobs:
           mode: upsert
           body: |-
             Claude pushed an auto-fix for Android Lint. CI will retrigger on the new commit.
-            [Workflow run](${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }})
+            [Workflow run](${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }})
         if: ${{ steps.push.outputs.pushed == 'true' }}
       - name: Enforce publishing gate
         run: |-
@@ -1010,7 +1010,7 @@ jobs:
             ${{ needs.prepare.outputs.title }}
             ${{ needs.prepare.outputs.pr_url }}
             Source commit: ${{ needs.prepare.outputs.sha }}
-            [Workflow run](${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }})
+            [Workflow run](${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }})
         id: release
       - name: Upload sealed log
         if: always()
@@ -1279,7 +1279,7 @@ jobs:
           mode: upsert
           body: |-
             ${{ needs.check.outputs.pushed == 'true' && 'Claude pushed an auto-fix for Android Lint. CI will retrigger on the new commit.' || (needs['publish-android'].result == 'success' && format('Debug APK is ready: {0}', needs['publish-android'].outputs.url) || format('Android failed or publishing was blocked. Unit tests: {0}; lint: {1}; build: {2}; publish: {3}.', needs['unit-tests'].result, needs.check.result, needs.android.result, needs['publish-android'].result)) }}
-            ${{ needs['publish-android'].result != 'success' && needs.check.outputs.pushed != 'true' && format('[Workflow run]({0}/{1}/actions/runs/{2})', github.server_url, github.repository, github.run_id) || '' }}
+            ${{ needs['publish-android'].result != 'success' && needs.check.outputs.pushed != 'true' && format('[Workflow run](https://ci.lascade.com/?repo=actions&run={0}&attempt={1})', github.run_id, github.run_attempt) || '' }}
         if: ${{ !cancelled() && needs.prepare.outputs.repo != '' }}
       - name: Notify Telegram of Android result
         uses: ./control/actions/telegram-notify
@@ -1294,7 +1294,7 @@ jobs:
           pr-url: ${{ needs.prepare.outputs.pr_url }}
           link: ${{ needs['publish-android'].outputs.url }}
           results: "${{ format('Unit tests: {0} · Lint: {1} · Build: {2} · Publish: {3}', needs['unit-tests'].result, needs.check.result, needs.android.result, needs['publish-android'].result) }}"
-          run-url: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+          run-url: ${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }}
           github-token: ${{ github.token }}
         if: ${{ !cancelled() }}
       - name: Update TestFlight PR status
@@ -1308,7 +1308,7 @@ jobs:
           mode: upsert
           body: |-
             ${{ needs.check.outputs.pushed == 'true' && format('TestFlight {0} withheld: Claude pushed an Android lint auto-fix; CI will retrigger.', needs.prepare.outputs.build_number) || (needs['ios-publish'].result == 'success' && format('TestFlight {0} uploaded; Apple processing is pending. Internal testers receive it automatically when processing completes.', needs.prepare.outputs.build_number) || format('TestFlight {0} failed or publishing was blocked. Unit tests: {1}; lint: {2}; build: {3}; publish: {4}.', needs.prepare.outputs.build_number, needs['unit-tests'].result, needs.check.result, needs['ios-build'].result, needs['ios-publish'].result)) }}
-            ${{ needs['ios-publish'].result != 'success' && needs.check.outputs.pushed != 'true' && format('[Workflow run]({0}/{1}/actions/runs/{2})', github.server_url, github.repository, github.run_id) || '' }}
+            ${{ needs['ios-publish'].result != 'success' && needs.check.outputs.pushed != 'true' && format('[Workflow run](https://ci.lascade.com/?repo=actions&run={0}&attempt={1})', github.run_id, github.run_attempt) || '' }}
         if: ${{ !cancelled() && needs.prepare.outputs.repo != '' }}
       - name: Notify Telegram of TestFlight result
         uses: ./control/actions/telegram-notify
@@ -1323,7 +1323,7 @@ jobs:
           pr-url: ${{ needs.prepare.outputs.pr_url }}
           build-number: ${{ needs.prepare.outputs.build_number }}
           results: "${{ format('Unit tests: {0} · Lint: {1} · Build: {2} · Publish: {3}', needs['unit-tests'].result, needs.check.result, needs['ios-build'].result, needs['ios-publish'].result) }}"
-          run-url: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+          run-url: ${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }}
           github-token: ${{ github.token }}
         if: ${{ !cancelled() }}
       - name: Upload sealed log

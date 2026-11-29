@@ -132,7 +132,7 @@ jobs:
           mode: replace
           body: |-
             TestFlight build ${{ steps.meta.outputs.build_number }} started.
-            [Workflow run](${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }})
+            [Workflow run](${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }})
 
       - name: Upload sealed log
         if: always()
@@ -519,7 +519,7 @@ jobs:
           body: |-
             ${{ needs['ios-publish'].result == 'success' && format('TestFlight {0} (version {1}) uploaded; Apple processing is pending.', needs.prepare.outputs.build_number, needs['ios-build'].outputs.version) || format('TestFlight {0} failed. Build: {1}; publish: {2}.', needs.prepare.outputs.build_number, needs['ios-build'].result, needs['ios-publish'].result) }}
             ${{ needs['ios-build'].outputs.version_verified != 'true' && needs['ios-publish'].result == 'success' && 'Marketing version was not verified against App Store Connect (manual version or lookup failed).' || '' }}
-            [Workflow run](${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }})
+            [Workflow run](${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }})
       - name: Notify Telegram of TestFlight result
         if: ${{ env.TELEGRAM_CHAT_ID != '' }}
         uses: ./control/actions/telegram-notify
@@ -535,7 +535,7 @@ jobs:
           pr-url: ${{ needs.prepare.outputs.pr_url }}
           build-number: ${{ needs.prepare.outputs.build_number }}
           results: "${{ format('Prepare: {0} · Build: {1} · Publish: {2}', needs.prepare.result, needs['ios-build'].result, needs['ios-publish'].result) }}"
-          run-url: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+          run-url: ${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }}
           github-token: ${{ github.token }}
 
       - name: Upload sealed log

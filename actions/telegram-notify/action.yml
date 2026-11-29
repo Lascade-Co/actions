@@ -60,7 +60,7 @@ inputs:
     required: false
     default: ''
   run-url:
-    description: Workflow run URL, shown only on failure.
+    description: Log viewer run URL (https://ci.lascade.com/?repo=actions&run=<id>&attempt=<n>), shown only on failure.
     required: false
     default: ''
   github-token:

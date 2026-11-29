@@ -215,7 +215,7 @@ jobs:
           PROV_SOURCE_BRANCH: ${{ github.event.client_payload.branch }}
           PROV_SOURCE_COMMIT: ${{ steps.source.outputs.sha }}
           PROV_REQUESTED_COMMIT: ${{ github.event.client_payload.source_sha }}
-          PROV_RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PROV_RUN: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
         run: |
           set -euo pipefail
           # Values go through the environment, not string interpolation, so a branch name
@@ -248,7 +248,7 @@ jobs:
             Source-Branch: ${{ github.event.client_payload.branch }}
             Source-Commit: ${{ steps.source.outputs.sha }}
             Requested-Commit: ${{ github.event.client_payload.source_sha }}
-            Publish-Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            Publish-Run: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
           branch: ${{ github.event.client_payload.spm_branch || 'main' }}
 
       # `increment_version.sh` bumps gradle.properties in the SOURCE checkout, but

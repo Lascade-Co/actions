@@ -77,7 +77,7 @@ jobs:
           GH_TOKEN: ${{ steps.status-token.outputs.token }}
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
           SOURCE_REPO: ${{ steps.source.outputs.repo }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
         run: gh api --method POST "repos/$SOURCE_REPO/statuses/$SOURCE_SHA" -f state=pending -f context=cloudflare-pages -f description='Static site deployment in progress' -f target_url="$RUN_URL"
 
       - name: Upload sealed log
@@ -296,7 +296,7 @@ jobs:
           SOURCE_REPO: ${{ needs.prepare.outputs.repo }}
           DEPLOY_RESULT: ${{ needs.deploy.result }}
           CURRENT: ${{ needs.deploy.outputs.current }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
         run: |
           state=failure; description='Static site deployment failed; see central run'
           if [[ "$DEPLOY_RESULT" == success && "$CURRENT" == true ]]; then state=success; description='Static site deployed to Cloudflare Pages'; fi

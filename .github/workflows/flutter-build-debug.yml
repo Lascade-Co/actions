@@ -103,7 +103,7 @@ jobs:
           body: |
             <!-- central-build-debug-flutter -->
             Building debug APK (Android) and IPA (iOS)...
-            Watch progress [here](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            Watch progress [here](https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }})
 
       - name: Upload sealed log
         if: always()
@@ -739,7 +739,7 @@ jobs:
           body: |
             <!-- central-build-debug-flutter -->
             Debug builds are ready: [Download](${{ steps.create_release.outputs.url }})
-            Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            Workflow run: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
 
       - name: Send Telegram notification
         if: needs.build-android.result == 'success' && needs.build-ios.result == 'success' && steps.upload-android.outcome == 'success' && steps.upload-ios.outcome == 'success'
@@ -791,7 +791,7 @@ jobs:
             const body = [
               "<!-- central-build-debug-flutter -->",
               `**${reason}** failed.`,
-              `[Check logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`,
+              `[Check logs](https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }})`,
             ].join("\n");
             await github.rest.issues.updateComment({
               owner,
