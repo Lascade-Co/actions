@@ -90,7 +90,7 @@ jobs:
           body: |
             <!-- deploy-pr-${{ github.event.client_payload.env_slug }} -->
             🏗️ Deploy started.
-            Watch progress [here](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            Watch progress [here](https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }})
 
       - name: Create SSH key
         run: |
@@ -334,7 +334,7 @@ jobs:
           body: |
             <!-- deploy-pr-${{ github.event.client_payload.env_slug }} -->
             ❌ Deploy failed for ${{ github.event.client_payload.env_slug }}
-            [Check logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            [Check logs](https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }})
 
       - name: Upload sealed log
         if: always()

@@ -168,7 +168,7 @@ jobs:
           title: ${{ github.event.client_payload.app_name }} · ${{ steps.meta.outputs.tag }}
           pr-number: ${{ steps.stores.outputs.pr_number }}
           link: ${{ steps.meta.outputs.gh_url }}
-          run-url: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          run-url: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
           github-token: ${{ github.token }}
 
       - name: Upload sealed log
