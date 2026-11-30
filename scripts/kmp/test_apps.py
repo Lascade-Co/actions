@@ -1,6 +1,7 @@
 """Offline tests for the store-publisher app registry (config/apps.json). Run with pytest."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -76,7 +77,8 @@ def test_cli_writes_registry_outputs(tmp_path):
     result, out = run_cli('--repo', 'Lascade-Co/TreasureHunch', '--package-name', 'com.lascade.hunch', tmp_path=tmp_path)
     assert result.returncode == 0, result.stderr
     assert out.splitlines() == ['bundle_id=com.lascade.hunch', 'package_name=com.lascade.hunch', 'metadata_repo=',
-                                'rollout_country=IN', 'rollout_fraction=0.2', 'native_symbols=false']
+                                'rollout_country=IN', 'rollout_fraction=0.2', 'native_symbols=false',
+                                'debug_package_name=']
 
 
 def test_native_symbols_required_unless_the_registry_opts_out(tmp_path):
@@ -113,6 +115,36 @@ def test_amper_debug_binds_project_slug_before_minting_a_token():
     assert '--project-slug "$PROJECT_SLUG"' in debug
     assert 'PROJECT_SLUG: ${{ steps.payload.outputs.project_slug }}' in debug
     assert debug.index('--project-slug') < debug.index('create-github-app-token')
+
+def test_debug_package_output_is_empty_unless_registered(tmp_path):
+    (tmp_path / 'th').mkdir()
+    (tmp_path / 'driver').mkdir()
+    result, out = run_cli('--repo', 'Lascade-Co/TreasureHunch', tmp_path=tmp_path / 'th')
+    assert result.returncode == 0, result.stderr
+    assert 'debug_package_name=\n' in out
+    result, out = run_cli('--repo', 'Lascade-Co/Driver', tmp_path=tmp_path / 'driver')
+    assert result.returncode == 0, result.stderr
+    assert 'debug_package_name=com.lascade.driver.debug\n' in out
+
+
+def test_debug_package_must_differ_from_prod():
+    data = json.loads((ROOT / 'config/apps.json').read_text())
+    for repo, entry in data.items():
+        if 'debug_package_name' in entry:
+            assert entry['debug_package_name'] != entry['package_name'], repo
+            assert re.fullmatch(r'[a-z][a-z0-9_]*(\.[a-z0-9_]+)+', entry['debug_package_name']), repo
+
+
+def test_load_app_rejects_debug_package_equal_to_prod(tmp_path, monkeypatch):
+    registry = tmp_path / 'apps.json'
+    registry.write_text(json.dumps({'Lascade-Co/x': {
+        'bundle_id': 'com.x.app', 'package_name': 'com.x.app', 'metadata_repo': None,
+        'rollout': {'country': 'IN', 'fraction': 0.2}, 'project_slug': 'x',
+        'debug_package_name': 'com.x.app'}}))
+    monkeypatch.setattr(apps, 'REGISTRY', registry)
+    with pytest.raises(SystemExit, match='debug_package_name'):
+        apps.load_app('Lascade-Co/x')
+
 
 def test_cli_rejects_unregistered_repo(tmp_path):
     result, out = run_cli('--repo', 'Lascade-Co/unknown', tmp_path=tmp_path)
@@ -156,7 +188,8 @@ def test_registry_file_is_valid_and_complete():
     data = json.loads((ROOT / 'config/apps.json').read_text())
     for entry in data.values():
         assert {'bundle_id', 'package_name', 'metadata_repo', 'rollout', 'project_slug'} <= set(entry)
-        assert set(entry) <= {'bundle_id', 'package_name', 'metadata_repo', 'rollout', 'project_slug', 'native_symbols'}
+        assert set(entry) <= {'bundle_id', 'package_name', 'metadata_repo', 'rollout', 'project_slug', 'native_symbols',
+                              'debug_package_name'}
         assert isinstance(entry.get('native_symbols', True), bool)
     # the release workflows read prod signing secrets from this Infisical project, so the payload must match it
     assert data['Lascade-Co/TreasureHunch']['project_slug'] == 'treasurehunch'

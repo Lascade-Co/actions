@@ -28,6 +28,7 @@
     "metadata_repo": null,
     "rollout": {"country": "IN", "fraction": 0.2},
     "project_slug": "driver",
-    "native_symbols": false
+    "native_symbols": false,
+    "debug_package_name": "com.lascade.driver.debug"
   }
 }
