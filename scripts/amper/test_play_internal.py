@@ -15,12 +15,15 @@ USED = 'HTTP 400 UPLOAD\nAPK specifies a version code that has already been used
 
 
 class Fake:
-    def __init__(self, monkeypatch, track=None, upload=None, put_error=None, commit_error=None, bundles=None):
+    def __init__(self, monkeypatch, track=None, upload=None, put_error=None, commit_error=None, bundles=None,
+                 insert_error=None, put_error_text=None):
         self.calls = []
         self.uploads = []
         self.track = track or {'track': 'internal', 'releases': []}
         self.upload = upload if upload is not None else {'versionCode': 42}
         self.commit_error = commit_error
+        self.insert_error = insert_error
+        self.put_error_text = put_error_text
         self.bundles = bundles or []
         monkeypatch.setattr(play, 'http_json', self.http_json)
         monkeypatch.setattr(play, 'http_upload_octet', self.http_upload_octet)
@@ -28,6 +31,8 @@ class Fake:
     def http_json(self, method, url, token, body=None):
         self.calls.append((method, url, body))
         if method == 'POST' and url == EDITS:
+            if self.insert_error:
+                raise RuntimeError(self.insert_error)
             return {'id': 'e1'}
         if method == 'GET' and url.endswith('/tracks/internal'):
             return self.track
@@ -38,6 +43,8 @@ class Fake:
                 raise RuntimeError(self.commit_error)
             return {}
         if method == 'PUT' and url.endswith('/tracks/internal'):
+            if self.put_error_text:
+                raise RuntimeError(self.put_error_text)
             return {}
         raise AssertionError(f'unexpected {method} {url}')
 
@@ -107,6 +114,30 @@ def test_version_code_must_equal_the_testflight_build_number(monkeypatch):
 def test_draft_app_error_names_the_manual_first_upload(monkeypatch):
     Fake(monkeypatch, commit_error='HTTP 400 ... Only releases with status draft may be created on draft app.')
     with pytest.raises(RuntimeError, match='first internal release by hand'):
+        run()
+
+
+def test_draft_app_error_on_update_track_names_the_manual_first_upload(monkeypatch):
+    Fake(monkeypatch, put_error_text='HTTP 400 ... Only releases with status draft may be created on draft app.')
+    with pytest.raises(RuntimeError, match='first internal release by hand'):
+        run()
+
+
+def test_draft_app_error_on_create_edit_names_the_manual_first_upload(monkeypatch):
+    Fake(monkeypatch, insert_error='HTTP 400 ... Only releases with status draft may be created on draft app.')
+    with pytest.raises(RuntimeError, match='first internal release by hand'):
+        run()
+
+
+def test_not_found_on_create_edit_names_the_manual_first_upload(monkeypatch):
+    Fake(monkeypatch, insert_error='HTTP 404 Package not found: com.x.debug')
+    with pytest.raises(RuntimeError, match='first internal release by hand'):
+        run()
+
+
+def test_other_create_edit_errors_propagate_unchanged(monkeypatch):
+    Fake(monkeypatch, insert_error='HTTP 403 nope')
+    with pytest.raises(RuntimeError, match='HTTP 403 nope'):
         run()
 
 

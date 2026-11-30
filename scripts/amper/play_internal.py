@@ -13,6 +13,20 @@ REUSED = 'version code that has already been used'
 DRAFT_APP = 'Only releases with status draft may be created on draft app'
 
 
+NOT_FOUND = ('HTTP 404', 'not found')
+FIRST_RELEASE_HINT = ('Play does not accept a release for this app yet. Prerequisite P4: publish the first '
+                      'internal release by hand in Play Console, then re-run.')
+
+
+def with_hint(e: RuntimeError, *, not_found: bool = False) -> RuntimeError:
+    text = str(e)
+    if DRAFT_APP in text or (not_found and any(n.lower() in text.lower() for n in NOT_FOUND)):
+        hint = RuntimeError(f'{FIRST_RELEASE_HINT} ({text})')
+        hint.__cause__ = e
+        return hint
+    return e
+
+
 def is_live(track: dict, build_number: str) -> bool:
     return any(r.get('status') == 'completed' and build_number in [str(c) for c in r.get('versionCodes', [])]
                for r in track.get('releases', []) or [])
@@ -37,7 +51,10 @@ def upload_bundle(token: str, package: str, edit_id: str, aab: str, build_number
 
 def publish_internal(token: str, package: str, aab: str, build_number: str, release_name: str, notes: str) -> dict:
     build_number = str(build_number)
-    edit_id = play.create_edit(token, package)
+    try:
+        edit_id = play.create_edit(token, package)
+    except RuntimeError as e:
+        raise with_hint(e, not_found=True) from e
     if is_live(play.get_track(token, package, edit_id, TRACK), build_number):
         return {'status': 'already_live', 'version_code': build_number}
 
@@ -51,16 +68,11 @@ def publish_internal(token: str, package: str, aab: str, build_number: str, rele
         'status': 'completed',
         'releaseNotes': [{'language': 'en-US', 'text': play.truncate_unicode(notes, NOTES_LIMIT)}],
     }
-    play.update_track(token, package, edit_id, TRACK, [release])
     try:
+        play.update_track(token, package, edit_id, TRACK, [release])
         play.commit_edit(token, package, edit_id)
     except RuntimeError as e:
-        if DRAFT_APP in str(e):
-            raise RuntimeError(
-                'Play still treats this app as a draft, so it will not take a completed release. '
-                'Prerequisite P4: publish the first internal release by hand in Play Console, '
-                'then re-run.') from e
-        raise
+        raise with_hint(e) from e
     return {'status': 'uploaded', 'version_code': version_code}
 
 
