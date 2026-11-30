@@ -6,6 +6,9 @@ identifiers and Play rollout are. The bundle ID and package name come from the r
 dispatch payload. As a CLI it validates `--repo` (and `--package-name` and `--project-slug`, when given) and
 writes the entry as workflow outputs.
 
+`debug_package_name` is optional. Setting it opts a repo into Play internal testing from `amper-debug`, which
+publishes the debug build under that package name, never the prod `package_name`.
+
 `--allow-unregistered` exists only for the legacy `publish-playstore` event, which other apps still send
 without registering: it keeps the original Play rollout (BD, 0.99) for them instead of failing.
 """
@@ -17,11 +20,18 @@ REGISTRY = Path(__file__).resolve().parents[2] / 'config' / 'apps.json'
 LEGACY_ROLLOUT = {'country': 'BD', 'fraction': 0.99}
 
 
+class NotRegistered(SystemExit):
+    """The repo has no config/apps.json entry; the only failure --allow-unregistered may tolerate."""
+
+
 def load_app(repo):
     apps = json.loads(REGISTRY.read_text())
     if repo not in apps:
-        raise SystemExit(f'{repo} is not registered in config/apps.json')
-    return apps[repo]
+        raise NotRegistered(f'{repo} is not registered in config/apps.json')
+    app = apps[repo]
+    if app.get('debug_package_name') == app['package_name']:
+        raise SystemExit(f'debug_package_name must differ from package_name for {repo}')
+    return app
 
 
 def outputs(app):
@@ -29,7 +39,8 @@ def outputs(app):
             'metadata_repo': app['metadata_repo'] or '',
             'rollout_country': app['rollout']['country'], 'rollout_fraction': app['rollout']['fraction'],
             # Play native-debug-symbols.zip; only apps that build none (Kotlin Toolchain) set false.
-            'native_symbols': 'false' if app.get('native_symbols') is False else 'true'}
+            'native_symbols': 'false' if app.get('native_symbols') is False else 'true',
+            'debug_package_name': app.get('debug_package_name') or ''}
 
 
 def main():
@@ -42,7 +53,7 @@ def main():
     args = parser.parse_args()
     try:
         app = load_app(args.repo)
-    except SystemExit:
+    except NotRegistered:
         if not args.allow_unregistered:
             raise
         values = {'rollout_country': LEGACY_ROLLOUT['country'], 'rollout_fraction': LEGACY_ROLLOUT['fraction'],
