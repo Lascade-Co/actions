@@ -112,19 +112,25 @@ also set `"native_symbols": false` there: they build no `native-debug-symbols.zi
 `publish-playstore` publish without one (every other app, including travel-animator on `publish-kmp`, still needs
 exactly one).
 
+An app may also set `"debug_package_name"` (Driver: `com.lascade.driver.debug`) to opt into Play internal testing from
+`amper-debug`. It is the debug build's Play package, read only from this registry (never from the payload or the
+PR-controlled `.ci/amper.json`), and it must differ from the entry's `package_name`. Apps without it get no AAB, no
+park and a skipped `play-publish`.
+
 ## `amper-debug` workflow
 
 Payload `{repo, pr, branch, title, project_slug}`, the same as `kmp-debug`. Runs are grouped per repo plus PR
 (or branch), with cancel-in-progress. Outputs: a `debug-pr-N` prerelease with the debug APK, a staging TestFlight
-build, the PR comments `<!-- central-build-debug -->` and `<!-- central-ios-testflight -->`, and Telegram messages.
+build, for opted-in apps a build on the Play internal track, the PR comments `<!-- central-build-debug -->` and `<!-- central-ios-testflight -->`, and Telegram messages.
 
 | Job | Does |
 | --- | --- |
 | `prepare` | Validates the payload, checks `config/apps.json` (`apps.py --project-slug`: the payload's `project_slug` must equal the registry's, because the jobs read that Infisical project) before minting a token, pins the source SHA, runs `metadata` (build number = run number) and hashes the dependency cache key once. |
-| `android` (ubuntu, 45 min) | Staging `/Build`, `set-variant debug`, `set-version`, `android-inputs`, `./kotlin test -p android`, then `./kotlin build -m <android_module> -v release` (the module from `.ci/amper.json`) and `sign-apk`: an R8 APK zipaligned and signed with the debug keystore, so the Google sign-in SHA-1 and WhatsApp hash match. Publishes it straight to the source repo's prerelease, then deletes it and the keystore. `KOTLIN_CLI_JAVA_OPTIONS=-Xmx1536m`. No lint (the toolchain has no Android Lint). |
+| `android` (ubuntu, 55 min) | Staging `/Build`, `set-variant debug`, `set-version`, `android-inputs`, `./kotlin test -p android`, then `./kotlin build -m <android_module> -v release` (the module from `.ci/amper.json`) and `sign-apk`: an R8 APK zipaligned and signed with the debug keystore, so the Google sign-in SHA-1 and WhatsApp hash match. Publishes it straight to the source repo's prerelease, then deletes it and the keystore. `KOTLIN_CLI_JAVA_OPTIONS=-Xmx1536m`. No lint (the toolchain has no Android Lint). With `prepare`'s `play_package` set it then runs `./kotlin package -m <android_module> -f aab` and `Locate and verify the AAB` (`jarsigner -verify`, named `<name>-<version>-<build>-debug.aab`). After `Require an unexpired App token for parking` (fails past 55 minutes since the mint, as in `ios-build`) it parks the AAB with `release.py park --artifact` in the draft `ci-play-<tag>` (step `play-park`) using the job-start token, and outputs `play_park_id` and `play_park_sha256`. The AAB steps run after the APK is published. |
 | `ios-build` (xcode-27 image, Xcode 27.1, 90 min) | Reads the team, name and UUID from the staging profile, `set-variant debug --team --profile` (manual signing on the app target), `set-version`, `apple-signing`. A resolve-only warm-up (`./kotlin task` on every `:module:resolveDependenciesIosArm64` and `:module:cinteropIosArm64`, 25 min, ADR 0004 flags). Then it restores the committed `Package.resolved` and shared scheme (every `./kotlin` run deletes both) and runs `xcodebuild` resolve and archive, both with `-onlyUsePackageVersionsFromResolvedFile`, the archive with ADR 0004's `JAVA_TOOL_OPTIONS`, `kn-gc-guard`, `export-options`, `-exportArchive` and Crashlytics `upload-symbols`. It never holds the App Store Connect key: `release.py park` replaces this PR's parking draft `ci-testflight-<debug tag>` in the source repo with one holding only the IPA, and outputs the draft's numeric ID and the IPA's SHA-256. It parks with the job-start App token (see the token rule below); a guard step fails first, with `::error::App token likely expired`, when more than 55 minutes have passed since the mint (re-run with warm caches). Then it deletes the IPA, archive and build products. |
 | `ios-publish` (xcode-27 image, Xcode 27.1 via `setup-xcode` pinned to a commit SHA, 20 min) | The only job with the `APPSTORE_*` secrets, so it runs no source code: it checks out only `control/`, and `needs: [prepare, android, ios-build]` withholds the upload until the unit tests pass (no polling). `release.py unpark` downloads the IPA by ID after re-checking the ID is a draft under `ci-testflight-<prepare's tag>` holding exactly one IPA with ios-build's SHA-256. `kmp/control.py upload-ipa` uploads it, `testflight_notes.py identity` reads the identity, and `release.py discard` deletes the draft (re-checked the same way) after a successful upload; if that fails, a `::warning::` asks for manual deletion. A skipped or failed upload keeps the draft so "Re-run failed jobs" can retry; the PR's next run replaces it. |
-| `testflight-notes`, `notify` | As in `kmp-debug`, driven by job outputs (`android.url`, `ios-publish.uploaded` and the IPA identity from `ios-publish`). |
+| `play-publish` (ubuntu, 15 min) | Runs only when `play_package` and `play_park_id` are set. The only job with the Play service-account key (`SUBSCRIPTION_PLAY_SERVICE_ACCOUNT_JSON_BASE64`), so it runs no source code: it checks out only `control/`, and `needs: [prepare, android]`. `release.py unpark` downloads the AAB by ID after re-checking the ID is a draft under `ci-play-<tag>` holding one AAB with android's SHA-256. `scripts/amper/play_internal.py` uploads it to the `internal` track (release status `completed`) as version code = build number; the key is decoded into a 0600 file in a private temp dir that is removed on exit. Release notes are the PR title (or `Manual build: <branch>`) plus the short SHA. Status `uploaded` or `already_live` (the build number is already live) counts as success, and the draft is then deleted (`::warning::` if that fails). Any other failure keeps the draft so "Re-run failed jobs" can retry. |
+| `testflight-notes`, `notify` | As in `kmp-debug`, driven by job outputs (`android.url`, `ios-publish.uploaded` and the IPA identity from `ios-publish`). `notify` also reports `play-publish` in the Android PR comment and the Telegram message. |
 
 Caches (`gh-bundle-cache`, keyed on the hash of `kotlin`, `project.yaml`, `**/module.yaml`, `libs.versions.toml`
 and `**/Package.resolved`): the Kotlin shared cache (`~/.cache/JetBrains/Kotlin` on Linux,
@@ -135,9 +141,30 @@ in `~/.m2`), `~/.konan/dependencies`, and `$RUNNER_TEMP/dd/SourcePackages` (reso
 **No secrets after PR code.** In `android` and `ios-build`, nothing after the first `./kotlin` or `xcodebuild` step
 uses `secrets.*` (only `github.token` and earlier step outputs): minting an App token there would hand
 `CI_APP_PRIVATE_KEY` to an action on a runner PR code controlled. Both jobs use the token minted at job start. `android`'s
-45-minute timeout keeps it inside the token's one-hour life, and `ios-build` fails closed past 55 minutes.
+55-minute timeout keeps it inside the token's one-hour life, and `ios-build` and `android` (before parking the AAB)
+fail closed past 55 minutes.
 `FreshTokens` in `scripts/amper/test_release.py` enforces this. `amper-release` builds main's code only, so it mints a
 fresh token right before each post-build draft upload instead, and the same test enforces that.
+
+**Play internal testing failures.** An AAB build, signature check, token guard or park failure fails `android`, which,
+like any other `android` failure, withholds TestFlight (`ios-publish` needs `android`). A failure in `play-publish`
+itself never affects TestFlight. A failed `play-publish` keeps the `ci-play-<tag>` draft; an already-live build
+number counts as success.
+
+### Play internal testing (opt-in)
+
+Owner prerequisites before the first run for an app (Driver Debug):
+
+1. **P1.** Create the Play app (Driver Debug, `com.lascade.driver.debug`) and enroll it in Play App Signing. The first
+   upload's certificate (the staging keystore) becomes the upload key.
+2. **P2.** Add the internal testers list.
+3. **P3.** In Users and permissions, give the service account behind `SUBSCRIPTION_PLAY_SERVICE_ACCOUNT_JSON_BASE64`
+   release access to the app.
+4. **P4.** Do the first internal release by hand: Play rejects API uploads while the app is a draft app. The first run
+   fails on purpose and keeps its draft `ci-play-<tag>` (for Driver, `ci-play-debug-pr-3`) in the source repo. Upload
+   that AAB to Internal testing, roll it out, and complete the app content forms Play requires first. Later runs work.
+5. **P5.** If the app requests background location, Play may ask for the background-location declaration before the
+   rollout goes live.
 
 `amper-debug` is restore-only. Its jobs run PR code (the source's `kotlin` wrapper and Xcode's Build Kotlin phase), and
 `ci-bundle-*` packages are public, so a job that could publish would let a PR poison every later build, releases
