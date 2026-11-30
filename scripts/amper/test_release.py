@@ -250,6 +250,92 @@ class DebugWorkflowShape(unittest.TestCase):
         self.assertLess(names.index('Build the release APK'), names.index('Sign the APK with the debug keystore'))
         self.assertLess(names.index('Sign the APK with the debug keystore'), names.index('Locate and name the APK'))
 
+    def test_play_key_only_in_jobs_that_run_no_source_code(self):
+        for name, job in self.jobs.items():
+            runs_source = any(s.get('with', {}).get('path') == 'source' for s in job.get('steps', []))
+            with self.subTest(job=name):
+                if 'PLAY_SERVICE_ACCOUNT' in yaml.safe_dump(job):
+                    self.assertFalse(runs_source, name)
+        publish = self.jobs['play-publish']
+        self.assertIn('SUBSCRIPTION_PLAY_SERVICE_ACCOUNT_JSON_BASE64', yaml.safe_dump(publish))
+        self.assertEqual(publish['needs'], ['prepare', 'android'])
+        self.assertEqual([s['with']['repository'] for s in publish['steps']
+                          if str(s.get('uses', '')).startswith('actions/checkout')], ['${{ github.repository }}'])
+        self.assertNotIn('working-directory', yaml.safe_dump(publish.get('defaults', {})))
+
+    def test_play_package_comes_from_the_registry_output(self):
+        text = yaml.safe_dump(self.jobs['play-publish'])
+        self.assertIn('needs.prepare.outputs.play_package', text)
+        self.assertNotIn('.ci/amper.json', text)
+        self.assertNotIn('client_payload', text)
+        self.assertEqual(self.jobs['prepare']['outputs']['play_package'], '${{ steps.app.outputs.debug_package_name }}')
+
+    def test_play_steps_are_skipped_without_a_debug_package(self):
+        steps = {s.get('name'): s for s in self.jobs['android']['steps']}
+        for name in ('Build the debug AAB', 'Locate and verify the AAB', 'Require an unexpired App token for parking',
+                     'Park the debug AAB in a draft release in the source repository'):
+            with self.subTest(step=name):
+                self.assertIn("needs.prepare.outputs.play_package != ''", str(steps[name].get('if', '')))
+                self.assertNotIn('always()', str(steps[name].get('if', '')))
+        self.assertIn("needs.prepare.outputs.play_package != ''", str(self.jobs['play-publish'].get('if', '')))
+        self.assertIn("needs.android.outputs.play_park_id != ''", str(self.jobs['play-publish'].get('if', '')))
+
+    def test_android_parking_fails_closed_on_an_aging_token(self):
+        steps = self.jobs['android']['steps']
+        ids = [s.get('id') for s in steps]
+        names = [s.get('name') for s in steps]
+        self.assertEqual(ids.index('token-time'), ids.index('app-token') + 1)
+        guard = steps[names.index('Require an unexpired App token for parking')]
+        self.assertIn('-gt 3300', guard['run'])
+        self.assertIn('::error::App token likely expired', guard['run'])
+        self.assertEqual(names.index('Require an unexpired App token for parking') + 1, ids.index('play-park'))
+        park = steps[ids.index('play-park')]
+        self.assertIn("format('ci-play-{0}', needs.prepare.outputs.tag)", park['env']['PARK_TAG'])
+        self.assertEqual(park['env']['GH_TOKEN'], '${{ steps.app-token.outputs.token }}')
+        self.assertLessEqual(self.jobs['android']['timeout-minutes'], 55)
+
+    def test_debug_aab_is_built_from_the_manifest_module_and_verified(self):
+        steps = self.jobs['android']['steps']
+        names = [s.get('name') for s in steps]
+        build = steps[names.index('Build the debug AAB')]
+        self.assertIn('./kotlin package -m "$MODULE" -f aab', build['run'])
+        locate = steps[names.index('Locate and verify the AAB')]
+        self.assertIn('--kind aab', locate['run'])
+        self.assertIn("grep -q 'jar verified'", locate['run'])
+        self.assertLess(names.index('Locate and name the APK'), names.index('Build the debug AAB'))
+        self.assertLess(names.index('Build the debug AAB'), names.index('Locate and verify the AAB'))
+        self.assertLess(names.index('Locate and verify the AAB'), names.index('Require an unexpired App token for parking'))
+        cleanup = steps[names.index('Delete APKs and signing inputs from the runner')]
+        self.assertIn('$RUNNER_TEMP/aab', cleanup['run'])
+        outputs = self.jobs['android']['outputs']
+        self.assertEqual(outputs['play_park_id'], '${{ steps.play-park.outputs.release_id }}')
+        self.assertEqual(outputs['play_park_sha256'], '${{ steps.play-park.outputs.sha256 }}')
+
+    def test_play_publish_scrubs_the_key_and_discards_the_draft_only_after_success(self):
+        steps = self.jobs['play-publish']['steps']
+        ids = [s.get('id') for s in steps]
+        publish = steps[ids.index('publish')]
+        self.assertIn('play_internal.py', publish['run'])
+        self.assertIn('trap', publish['run'])
+        self.assertIn('sa_key.pem', publish['run'])
+        self.assertIn('$RUNNER_TEMP', publish['run'])
+        self.assertNotIn('${{', publish['run'])  # PR title and branch arrive only through env
+        unpark = steps[ids.index('aab')]
+        self.assertIn('release.py unpark', unpark['run'])
+        self.assertEqual(self.jobs['play-publish']['env']['PARK_TAG'], "${{ format('ci-play-{0}', needs.prepare.outputs.tag) }}")
+        discard = next(s for s in steps if 'release.py discard' in str(s.get('run', '')))
+        self.assertIn("steps.publish.outcome == 'success'", discard['if'])
+        self.assertTrue(discard['continue-on-error'])
+        self.assertEqual(self.jobs['play-publish']['outputs']['uploaded'], '${{ steps.publish.outputs.uploaded }}')
+
+    def test_notify_reports_play_next_to_android(self):
+        self.assertIn('play-publish', self.jobs['notify']['needs'])
+        steps = {s.get('name'): s for s in self.jobs['notify']['steps']}
+        self.assertIn('Play internal testing', steps['Update Android PR status']['with']['body'])
+        telegram = steps['Notify Telegram of Android result']['with']
+        self.assertIn('Play internal', telegram['results'])
+        self.assertIn("needs['play-publish'].outputs.uploaded == 'true'", telegram['status'])
+
 
 class Bump(unittest.TestCase):
     def test_patch_by_default_and_build_always_plus_one(self):

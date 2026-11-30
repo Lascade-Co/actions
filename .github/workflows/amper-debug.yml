@@ -3,6 +3,8 @@
 # This repo is PUBLIC: the APK and IPA embed the App Check debug token, so they never become Actions
 # artifacts. android publishes its APK to the private source repo. ios-build parks its IPA in a draft release there,
 # and ios-publish (which runs no source code) moves it to TestFlight with the App Store Connect key, then deletes it.
+# Apps with debug_package_name in config/apps.json also get a debug AAB: android parks it the same way, and play-publish
+# (no source code either) moves it to that Play app's internal track with the Play service-account key.
 # Jobs that run PR code hold packages: read only: they restore amper-release's bundles and never publish any.
 name: Central Amper Debug APK and Staging TestFlight
 run-name: "${{ format('{0} \xB7 {1}', github.event.client_payload.repo, github.event.client_payload.branch) }}"
@@ -39,6 +41,8 @@ jobs:
       build_number: ${{ steps.version.outputs.build_number }}
       toolchain: ${{ steps.version.outputs.toolchain }}
       deps_key: ${{ steps.deps.outputs.key }}
+      # Empty unless config/apps.json opts the app into Play internal testing; never from the payload or the source.
+      play_package: ${{ steps.app.outputs.debug_package_name }}
     steps:
       - name: Seal job output
         shell: bash
@@ -144,7 +148,8 @@ jobs:
   android:
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 45
+    # 55: the debug AAB adds a second R8 pass. The job-start App token lasts an hour; parking fails closed past 55 min.
+    timeout-minutes: 55
     # Runs PR code: packages: read restores amper-release's bundles; this workflow never publishes one.
     permissions:
       contents: read
@@ -159,8 +164,11 @@ jobs:
       KOTLIN_CLI_JAVA_OPTIONS: -Xmx1536m
     needs:
       - prepare
+    # The AAB's parking draft ID and bare SHA-256 (empty unless the app opted into Play); play-publish re-checks both.
     outputs:
       url: ${{ steps.release.outputs.url }}
+      play_park_id: ${{ steps.play-park.outputs.release_id }}
+      play_park_sha256: ${{ steps.play-park.outputs.sha256 }}
     steps:
       - name: Seal job output
         shell: bash
@@ -194,6 +202,12 @@ jobs:
           owner: ${{ needs.prepare.outputs.owner }}
           repositories: ${{ needs.prepare.outputs.name }}
         id: app-token
+      # No secrets.* after PR code runs here, so the APK release and AAB parking reuse this token; the guard before
+      # parking fails closed once it is near its one-hour life.
+      - name: Record the App token mint time
+        run: echo "minted_at=$(date +%s)" >> "$GITHUB_OUTPUT"
+        working-directory: .
+        id: token-time
       - name: Checkout pinned source commit
         uses: actions/checkout@v7
         with:
@@ -268,7 +282,8 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
       # Straight to the private source repo: the APK embeds the App Check debug token and never becomes an artifact here.
-      # The job-start token: no secrets.* after PR code runs, and the 45-minute timeout keeps it inside its hour.
+      # The job-start token: no secrets.* after PR code runs, and the 55-minute timeout keeps it inside its hour.
+      # Before the AAB steps, so a failed AAB build or park never holds back the APK.
       - name: Publish debug prerelease in source repository
         uses: softprops/action-gh-release@v3
         with:
@@ -286,12 +301,58 @@ jobs:
             Source commit: ${{ needs.prepare.outputs.sha }}
             [Workflow run](${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }})
         id: release
+      # Play internal testing, only for apps whose config/apps.json entry sets debug_package_name. `kotlin package`
+      # signs the AAB through module.yaml `signing: enabled` with android-inputs' debug keystore (Play's upload key).
+      - name: Build the debug AAB
+        run: ./kotlin package -m "$MODULE" -f aab
+        if: ${{ needs.prepare.outputs.play_package != '' }}
+        env:
+          MODULE: ${{ steps.manifest.outputs.module }}
+      - name: Locate and verify the AAB
+        run: |-
+          path=$(python3 "$RUNNER_TEMP/amper-control.py" find-artifact --source "$GITHUB_WORKSPACE/source" --kind aab | sed -n 's/^path=//p')
+          test -s "$path"
+          jarsigner -verify "$path" | grep -q 'jar verified'
+          mkdir -p "$RUNNER_TEMP/aab"
+          cp "$path" "$RUNNER_TEMP/aab/$NAME-$VERSION-$BUILD_NUMBER-debug.aab"
+        if: ${{ needs.prepare.outputs.play_package != '' }}
+        env:
+          NAME: ${{ needs.prepare.outputs.name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+      - name: Require an unexpired App token for parking
+        run: |-
+          elapsed=$(( $(date +%s) - MINTED_AT ))
+          if [ "$elapsed" -gt 3300 ]; then
+            echo "::error::App token likely expired: debug build ran past ~55 min ($(( elapsed / 60 )) min since mint); re-run with warm caches."
+            exit 1
+          fi
+        if: ${{ needs.prepare.outputs.play_package != '' }}
+        working-directory: .
+        env:
+          MINTED_AT: ${{ steps.token-time.outputs.minted_at }}
+      # A draft (no tag, no release event) in the private source repo, one per PR: play-publish downloads it by ID,
+      # checks the SHA-256 reported here, uploads it to Play internal testing and deletes the draft.
+      - name: Park the debug AAB in a draft release in the source repository
+        run: |-
+          python3 "$GITHUB_WORKSPACE/control/scripts/amper/release.py" park --repo "$SOURCE_REPO" --tag "$PARK_TAG" \
+            --sha "$SOURCE_SHA" --artifact "$RUNNER_TEMP/aab/$NAME-$VERSION-$BUILD_NUMBER-debug.aab"
+        id: play-park
+        if: ${{ needs.prepare.outputs.play_package != '' }}
+        env:
+          NAME: ${{ needs.prepare.outputs.name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          SOURCE_REPO: ${{ needs.prepare.outputs.repo }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
+          PARK_TAG: ${{ format('ci-play-{0}', needs.prepare.outputs.tag) }}
       - name: Remove generated local properties
         if: ${{ always() && steps.properties.outputs.created == 'true' }}
         run: rm -f "$GITHUB_WORKSPACE/source/local.properties"
       - name: Delete APKs and signing inputs from the runner
         run: |-
-          rm -rf "$RUNNER_TEMP/apk" build/tasks build/signed
+          rm -rf "$RUNNER_TEMP/apk" "$RUNNER_TEMP/aab" build/tasks build/signed
           find . -maxdepth 2 \( -name ci.jks -o -name keystore.properties \) -type f -delete
         if: ${{ always() }}
       - name: Upload sealed log
@@ -723,6 +784,119 @@ jobs:
           path: ${{ runner.temp }}/seal/out/
           retention-days: 7
           if-no-files-found: ignore
+  # The only job with the Play service-account key, so it runs no source code: it checks out trusted controls only and
+  # takes the AAB android parked. Runs only for apps whose config/apps.json entry sets debug_package_name, and only
+  # after android (the unit tests) succeeds. The bundle's versionCode must equal this run's build number, the one
+  # TestFlight gets; a build already live on the internal track (a re-run) counts as success. A failed upload keeps
+  # the draft, so "Re-run failed jobs" can retry; the PR's next run replaces it.
+  play-publish:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    needs:
+      - prepare
+      - android
+    if: ${{ needs.prepare.outputs.play_package != '' && needs.android.outputs.play_park_id != '' }}
+    env:
+      SOURCE_REPO: ${{ needs.prepare.outputs.repo }}
+      PARK_TAG: ${{ format('ci-play-{0}', needs.prepare.outputs.tag) }}
+      PARK_ID: ${{ needs.android.outputs.play_park_id }}
+    outputs:
+      uploaded: ${{ steps.publish.outputs.uploaded }}
+      status: ${{ steps.publish.outputs.status }}
+    steps:
+      - name: Seal job output
+        shell: bash
+        run: |
+          u="https://raw.githubusercontent.com/Lascade-Co/actions/${{ github.workflow_sha }}/scripts/seal/install.sh"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/seal-install.tmp" "$u"
+          test -s "$RUNNER_TEMP/seal-install.tmp" && mv "$RUNNER_TEMP/seal-install.tmp" "$RUNNER_TEMP/seal-install.sh"
+          SEAL_REF="${{ github.workflow_sha }}" bash "$RUNNER_TEMP/seal-install.sh"
+      - name: Checkout trusted central controls
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - name: Mint source-scoped GitHub App token
+        uses: actions/create-github-app-token@v3.3.0
+        with:
+          client-id: ${{ secrets.CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: ${{ needs.prepare.outputs.owner }}
+          repositories: ${{ needs.prepare.outputs.name }}
+        id: app-token
+      # By ID, re-checked as a draft under this PR's parking tag, exactly one AAB, matching android's SHA-256.
+      - name: Download and verify the parked debug AAB
+        run: |-
+          python3 control/scripts/amper/release.py unpark --repo "$SOURCE_REPO" --release-id "$PARK_ID" --tag "$PARK_TAG" \
+            --expected "$PARK_SHA256" --dest "$RUNNER_TEMP/aab"
+        id: aab
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PARK_SHA256: ${{ needs.android.outputs.play_park_sha256 }}
+      # A scratch directory: the token mint writes sa_key.pem into the working directory. The trap removes the key
+      # files on every exit. PR text reaches the notes only through env. uploaded=true is written last, on success only.
+      - name: Publish to Play internal testing
+        run: |-
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/play-publish.XXXXXX")
+          trap 'rm -f "$work/play-sa.json" "$work/sa_key.pem"; rm -rf "$work"' EXIT
+          cd "$work"
+          printf '%s' "$PLAY_SA_B64" | base64 --decode > play-sa.json
+          if [ -n "$PR" ] && [ -n "$TITLE" ]; then notes=$TITLE; else notes="Manual build: $BRANCH"; fi
+          printf '%s (%s)\n' "$notes" "${SHA:0:7}" > notes.txt
+          python3 "$GITHUB_WORKSPACE/control/scripts/amper/play_internal.py" --service-account-json play-sa.json \
+            --package-name "$PLAY_PACKAGE" --aab "$AAB_PATH" --build-number "$BUILD_NUMBER" --version "$VERSION" \
+            --notes-file notes.txt > result.txt
+          cat result.txt
+          status=$(sed -n 's/^status=//p' result.txt)
+          version_code=$(sed -n 's/^version_code=//p' result.txt)
+          case "$status" in
+            uploaded|already_live) ;;
+            *) echo "::error::play_internal.py reported no known status"; exit 1 ;;
+          esac
+          if [ "$version_code" != "$BUILD_NUMBER" ]; then
+            echo "::error::Play versionCode $version_code does not match build number $BUILD_NUMBER"
+            exit 1
+          fi
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo 'uploaded=true' >> "$GITHUB_OUTPUT"
+        id: publish
+        env:
+          PLAY_SA_B64: ${{ secrets.SUBSCRIPTION_PLAY_SERVICE_ACCOUNT_JSON_BASE64 }}
+          PLAY_PACKAGE: ${{ needs.prepare.outputs.play_package }}
+          AAB_PATH: ${{ steps.aab.outputs.aab }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PR: ${{ needs.prepare.outputs.pr }}
+          TITLE: ${{ needs.prepare.outputs.title }}
+          BRANCH: ${{ needs.prepare.outputs.branch }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+      - name: Delete the parked draft release
+        run: |-
+          python3 control/scripts/amper/release.py discard --repo "$SOURCE_REPO" --release-id "$PARK_ID" --tag "$PARK_TAG" || {
+            echo "::warning::Could not delete the parking draft $PARK_TAG (release $PARK_ID) in $SOURCE_REPO; delete it by hand."
+            exit 1
+          }
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        if: ${{ always() && steps.publish.outcome == 'success' }}
+      - name: Delete the AAB from the runner
+        run: rm -rf "$RUNNER_TEMP/aab"
+        if: ${{ always() }}
+      - name: Upload sealed log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.SEAL_LOG_ARTIFACT }}
+          path: ${{ runner.temp }}/seal/out/
+          retention-days: 7
+          if-no-files-found: ignore
   # Sets TestFlight "What to Test" from the PR (or head commit) once App Store Connect lists the build.
   # A separate job so a notes failure never marks the upload failed; notify does not wait for it.
   testflight-notes:
@@ -830,6 +1004,7 @@ jobs:
       - android
       - ios-build
       - ios-publish
+      - play-publish
     if: ${{ !cancelled() }}
     steps:
       - name: Seal job output
@@ -879,7 +1054,8 @@ jobs:
           mode: upsert
           body: |-
             ${{ needs.android.outputs.url != '' && format('Debug APK is ready: {0}', needs.android.outputs.url) || format('Android tests, build or publishing failed: {0}.', needs.android.result) }}
-            ${{ needs.android.outputs.url == '' && format('[Workflow run](https://ci.lascade.com/?repo=actions&run={0}&attempt={1})', github.run_id, github.run_attempt) || '' }}
+            ${{ (needs.android.outputs.url == '' || (needs.prepare.outputs.play_package != '' && needs['play-publish'].outputs.uploaded != 'true')) && format('[Workflow run](https://ci.lascade.com/?repo=actions&run={0}&attempt={1})', github.run_id, github.run_attempt) || '' }}
+            ${{ needs.prepare.outputs.play_package != '' && format('Play internal testing {0}: {1}', needs.prepare.outputs.build_number, needs['play-publish'].outputs.status == 'uploaded' && 'uploaded' || needs['play-publish'].outputs.status == 'already_live' && 'already live' || format('failed: {0}', needs['play-publish'].result)) || '' }}
         if: ${{ !cancelled() && needs.prepare.outputs.repo != '' }}
       - name: Notify Telegram of Android result
         uses: ./control/actions/telegram-notify
@@ -887,13 +1063,13 @@ jobs:
           token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           chat-id: ${{ env.TELEGRAM_CHAT_ID }}
           kind: android
-          status: ${{ needs.android.outputs.url != '' && 'success' || 'failure' }}
+          status: ${{ needs.android.outputs.url != '' && (needs.prepare.outputs.play_package == '' || needs['play-publish'].outputs.uploaded == 'true') && 'success' || 'failure' }}
           repo: ${{ needs.prepare.outputs.repo }}
           branch: ${{ needs.prepare.outputs.branch }}
           title: ${{ needs.prepare.outputs.title }}
           pr-url: ${{ needs.prepare.outputs.pr_url }}
           link: ${{ needs.android.outputs.url }}
-          results: "${{ format('Tests, build and publish: {0}', needs.android.result) }}"
+          results: "${{ format('Tests, build and publish: {0}{1}', needs.android.result, needs.prepare.outputs.play_package != '' && format(' · Play internal: {0}', needs['play-publish'].result) || '') }}"
           run-url: ${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }}
           github-token: ${{ github.token }}
         if: ${{ !cancelled() }}
