@@ -280,6 +280,46 @@ class DebugWorkflowShape(unittest.TestCase):
         self.assertIn("needs.prepare.outputs.play_package != ''", str(self.jobs['play-publish'].get('if', '')))
         self.assertIn("needs.android.outputs.play_park_id != ''", str(self.jobs['play-publish'].get('if', '')))
 
+    def test_aab_steps_tolerate_failure_and_chain_on_each_other(self):
+        steps = {s.get('name'): s for s in self.jobs['android']['steps']}
+        chain = [('Build the debug AAB', None), ('Locate and verify the AAB', 'aab-build'),
+                 ('Require an unexpired App token for parking', 'aab-verify'),
+                 ('Park the debug AAB in a draft release in the source repository', 'aab-token')]
+        for name, previous in chain:
+            with self.subTest(step=name):
+                self.assertIs(steps[name].get('continue-on-error'), True)
+                self.assertIn("needs.prepare.outputs.play_package != ''", steps[name]['if'])
+                if previous:
+                    self.assertIn(f"steps.{previous}.outcome == 'success'", steps[name]['if'])
+        for step in self.jobs['android']['steps']:
+            if step.get('name') in ('Publish debug prerelease in source repository', 'Build the release APK',
+                                    'Sign the APK with the debug keystore', 'Locate and name the APK'):
+                self.assertNotIn('aab-', str(step.get('if', '')))
+                self.assertNotIn('continue-on-error', step)
+        self.assertEqual(self.jobs['android']['outputs']['url'], '${{ steps.release.outputs.url }}')
+        for job in ('ios-build', 'ios-publish'):
+            self.assertNotIn('play', yaml.safe_dump(self.jobs[job].get('if', '')))
+
+    def test_aab_verification_does_not_pipe_jarsigner_into_grep_q(self):
+        step = next(s for s in self.jobs['android']['steps'] if s.get('name') == 'Locate and verify the AAB')
+        self.assertNotIn('jarsigner -verify "$path" |', step['run'])
+        self.assertIn('out=$(jarsigner -verify "$path")', step['run'])
+        self.assertIn("grep -q 'jar verified' <<<\"$out\"", step['run'])
+
+    def test_play_publish_serialises_per_play_package(self):
+        self.assertEqual(self.jobs['play-publish']['concurrency'], {
+            'group': "${{ format('play-{0}', needs.prepare.outputs.play_package) }}",
+            'cancel-in-progress': False})
+
+    def test_notify_reports_unbuilt_play_as_failure_not_skipped(self):
+        step = next(s for s in self.jobs['notify']['steps'] if s.get('name') == 'Update Android PR status')
+        text = step['with']['body']
+        self.assertIn("'not run (Android failed)'", text)
+        self.assertIn("'not built'", text)
+        self.assertIn("needs['play-publish'].result == 'skipped'", text)
+        text = yaml.safe_dump(self.jobs['notify'])
+        self.assertIn("needs['play-publish'].outputs.uploaded == 'true'", text)
+
     def test_android_parking_fails_closed_on_an_aging_token(self):
         steps = self.jobs['android']['steps']
         ids = [s.get('id') for s in steps]

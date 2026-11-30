@@ -303,8 +303,13 @@ jobs:
         id: release
       # Play internal testing, only for apps whose config/apps.json entry sets debug_package_name. `kotlin package`
       # signs the AAB through module.yaml `signing: enabled` with android-inputs' debug keystore (Play's upload key).
+      # The four AAB steps are chained on each other's outcome and tolerate failure: a failed AAB step skips the rest
+      # of them, leaves play_park_id empty (so play-publish is skipped) and never fails android or holds back
+      # TestFlight. notify reports it as a Play failure.
       - name: Build the debug AAB
         run: ./kotlin package -m "$MODULE" -f aab
+        id: aab-build
+        continue-on-error: true
         if: ${{ needs.prepare.outputs.play_package != '' }}
         env:
           MODULE: ${{ steps.manifest.outputs.module }}
@@ -312,10 +317,13 @@ jobs:
         run: |-
           path=$(python3 "$RUNNER_TEMP/amper-control.py" find-artifact --source "$GITHUB_WORKSPACE/source" --kind aab | sed -n 's/^path=//p')
           test -s "$path"
-          jarsigner -verify "$path" | grep -q 'jar verified'
+          out=$(jarsigner -verify "$path")
+          grep -q 'jar verified' <<<"$out"
           mkdir -p "$RUNNER_TEMP/aab"
           cp "$path" "$RUNNER_TEMP/aab/$NAME-$VERSION-$BUILD_NUMBER-debug.aab"
-        if: ${{ needs.prepare.outputs.play_package != '' }}
+        id: aab-verify
+        continue-on-error: true
+        if: ${{ needs.prepare.outputs.play_package != '' && steps.aab-build.outcome == 'success' }}
         env:
           NAME: ${{ needs.prepare.outputs.name }}
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -327,7 +335,9 @@ jobs:
             echo "::error::App token likely expired: debug build ran past ~55 min ($(( elapsed / 60 )) min since mint); re-run with warm caches."
             exit 1
           fi
-        if: ${{ needs.prepare.outputs.play_package != '' }}
+        id: aab-token
+        continue-on-error: true
+        if: ${{ needs.prepare.outputs.play_package != '' && steps.aab-verify.outcome == 'success' }}
         working-directory: .
         env:
           MINTED_AT: ${{ steps.token-time.outputs.minted_at }}
@@ -338,7 +348,8 @@ jobs:
           python3 "$GITHUB_WORKSPACE/control/scripts/amper/release.py" park --repo "$SOURCE_REPO" --tag "$PARK_TAG" \
             --sha "$SOURCE_SHA" --artifact "$RUNNER_TEMP/aab/$NAME-$VERSION-$BUILD_NUMBER-debug.aab"
         id: play-park
-        if: ${{ needs.prepare.outputs.play_package != '' }}
+        continue-on-error: true
+        if: ${{ needs.prepare.outputs.play_package != '' && steps.aab-token.outcome == 'success' }}
         env:
           NAME: ${{ needs.prepare.outputs.name }}
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -799,6 +810,10 @@ jobs:
       - prepare
       - android
     if: ${{ needs.prepare.outputs.play_package != '' && needs.android.outputs.play_park_id != '' }}
+    # Two PRs never hold open edits on the same Play app at once; the second waits instead of being cancelled.
+    concurrency:
+      group: ${{ format('play-{0}', needs.prepare.outputs.play_package) }}
+      cancel-in-progress: false
     env:
       SOURCE_REPO: ${{ needs.prepare.outputs.repo }}
       PARK_TAG: ${{ format('ci-play-{0}', needs.prepare.outputs.tag) }}
@@ -1055,7 +1070,7 @@ jobs:
           body: |-
             ${{ needs.android.outputs.url != '' && format('Debug APK is ready: {0}', needs.android.outputs.url) || format('Android tests, build or publishing failed: {0}.', needs.android.result) }}
             ${{ (needs.android.outputs.url == '' || (needs.prepare.outputs.play_package != '' && needs['play-publish'].outputs.uploaded != 'true')) && format('[Workflow run](https://ci.lascade.com/?repo=actions&run={0}&attempt={1})', github.run_id, github.run_attempt) || '' }}
-            ${{ needs.prepare.outputs.play_package != '' && format('Play internal testing {0}: {1}', needs.prepare.outputs.build_number, needs['play-publish'].outputs.status == 'uploaded' && 'uploaded' || needs['play-publish'].outputs.status == 'already_live' && 'already live' || format('failed: {0}', needs['play-publish'].result)) || '' }}
+            ${{ needs.prepare.outputs.play_package != '' && format('Play internal testing {0}: {1}', needs.prepare.outputs.build_number, needs['play-publish'].outputs.status == 'uploaded' && 'uploaded' || needs['play-publish'].outputs.status == 'already_live' && 'already live' || needs['play-publish'].result == 'skipped' && (needs.android.result != 'success' && 'not run (Android failed)' || 'not built') || format('failed: {0}', needs['play-publish'].result)) || '' }}
         if: ${{ !cancelled() && needs.prepare.outputs.repo != '' }}
       - name: Notify Telegram of Android result
         uses: ./control/actions/telegram-notify
