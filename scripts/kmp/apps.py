@@ -20,10 +20,14 @@ REGISTRY = Path(__file__).resolve().parents[2] / 'config' / 'apps.json'
 LEGACY_ROLLOUT = {'country': 'BD', 'fraction': 0.99}
 
 
+class NotRegistered(SystemExit):
+    """The repo has no config/apps.json entry; the only failure --allow-unregistered may tolerate."""
+
+
 def load_app(repo):
     apps = json.loads(REGISTRY.read_text())
     if repo not in apps:
-        raise SystemExit(f'{repo} is not registered in config/apps.json')
+        raise NotRegistered(f'{repo} is not registered in config/apps.json')
     app = apps[repo]
     if app.get('debug_package_name') == app['package_name']:
         raise SystemExit(f'debug_package_name must differ from package_name for {repo}')
@@ -49,7 +53,7 @@ def main():
     args = parser.parse_args()
     try:
         app = load_app(args.repo)
-    except SystemExit:
+    except NotRegistered:
         if not args.allow_unregistered:
             raise
         values = {'rollout_country': LEGACY_ROLLOUT['country'], 'rollout_fraction': LEGACY_ROLLOUT['fraction'],

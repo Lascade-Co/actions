@@ -146,6 +146,21 @@ def test_load_app_rejects_debug_package_equal_to_prod(tmp_path, monkeypatch):
         apps.load_app('Lascade-Co/x')
 
 
+def test_allow_unregistered_still_fails_for_registered_app_with_prod_debug_package(tmp_path, monkeypatch):
+    registry = tmp_path / 'apps.json'
+    registry.write_text(json.dumps({'Lascade-Co/x': {
+        'bundle_id': 'com.x.app', 'package_name': 'com.x.app', 'metadata_repo': None,
+        'rollout': {'country': 'IN', 'fraction': 0.2}, 'project_slug': 'x',
+        'debug_package_name': 'com.x.app'}}))
+    monkeypatch.setattr(apps, 'REGISTRY', registry)
+    out = tmp_path / 'out'
+    monkeypatch.setattr(sys, 'argv', ['apps.py', '--repo', 'Lascade-Co/x', '--allow-unregistered',
+                                      '--output', str(out)])
+    with pytest.raises(SystemExit, match='debug_package_name'):
+        apps.main()
+    assert not out.exists()
+
+
 def test_cli_rejects_unregistered_repo(tmp_path):
     result, out = run_cli('--repo', 'Lascade-Co/unknown', tmp_path=tmp_path)
     assert result.returncode != 0 and 'not registered' in result.stderr and out == ''
