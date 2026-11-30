@@ -567,7 +567,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ipa"
           cp "$IPA_PATH" "$RUNNER_TEMP/ipa/$NAME-$VERSION-$BUILD_NUMBER-staging.ipa"
           python3 "$GITHUB_WORKSPACE/control/scripts/amper/release.py" park --repo "$SOURCE_REPO" --tag "$PARK_TAG" \
-            --sha "$SOURCE_SHA" --ipa "$RUNNER_TEMP/ipa/$NAME-$VERSION-$BUILD_NUMBER-staging.ipa"
+            --sha "$SOURCE_SHA" --artifact "$RUNNER_TEMP/ipa/$NAME-$VERSION-$BUILD_NUMBER-staging.ipa"
         id: park
         env:
           IPA_PATH: ${{ steps.export.outputs.ipa_path }}

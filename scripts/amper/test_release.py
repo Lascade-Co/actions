@@ -498,8 +498,8 @@ PARK = 'ci-testflight-debug-pr-12'
 PARKED = {'id': 88, 'tag_name': PARK, 'draft': True, 'assets': []}
 
 
-class TestFlightHandOff(unittest.TestCase):
-    """amper-debug: ios-build parks the staging IPA; ios-publish (no PR code, holds the ASC key) takes it."""
+class StoreHandOff(unittest.TestCase):
+    """amper-debug: ios-build parks the staging IPA and android the debug AAB; the key-holding jobs (no PR code) take them."""
     fake, temp = GitHubRelease.fake, GitHubRelease.temp
 
     def ipa(self, data=b'ipa-bytes'):
@@ -515,7 +515,7 @@ class TestFlightHandOff(unittest.TestCase):
                           ('POST', API + '/releases'): lambda body: dict(PARKED),
                           ('GET', API + '/releases/88'): PARKED,
                           ('POST', f'https://uploads.github.com/repos/{REPO}/releases/88/assets'): {'id': 1}})
-        self.assertEqual(release.park(REPO, PARK, 'a' * 40, ipa),
+        self.assertEqual(release.park(REPO, PARK, 'a' * 40, artifact=ipa),
                          {'release_id': '88', 'sha256': hashlib.sha256(b'ipa-bytes').hexdigest()})
         self.assertIn(('DELETE', API + '/releases/60', None), fake.calls)
         self.assertNotIn(('DELETE', API + '/releases/77', None), fake.calls)  # the version draft is untouched
@@ -523,11 +523,50 @@ class TestFlightHandOff(unittest.TestCase):
         self.assertEqual((created['tag_name'], created['draft'], created['prerelease']), (PARK, True, False))
 
     def test_park_tags_never_collide_with_release_or_debug_prerelease_tags(self):
-        for tag in ('v0.1.0', 'debug-pr-12', 'ci-testflight-v0.1.0', 'ci-testflight-debug-pr-0'):
+        for tag in ('v0.1.0', 'debug-pr-12', 'ci-testflight-v0.1.0', 'ci-testflight-debug-pr-0',
+                    'ci-play-v0.1.0', 'ci-play-debug-pr-0'):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 release.park(REPO, tag, 'a' * 40, self.ipa())
         with self.assertRaises(ValueError):
             release.upload(REPO, '88', PARK, [])  # the release path keeps its vX.Y.Z-only check
+
+    def test_park_requires_the_artifact_matching_the_tag_prefix(self):
+        self.assertRaises(ValueError, release.park, REPO, 'ci-play-debug-pr-3', 'a' * 40, self.ipa())
+        aab = self.temp() / 'Driver-0.1.0-5-debug.aab'
+        aab.write_bytes(b'aab')
+        self.assertRaises(ValueError, release.park, REPO, 'ci-testflight-debug-pr-3', 'a' * 40, aab)
+
+    def test_park_play_uploads_the_aab_in_a_play_named_draft(self):
+        aab = self.temp() / 'Driver-0.1.0-5-debug.aab'
+        aab.write_bytes(b'aab')
+        tag = 'ci-play-debug-pr-3'
+        parked = dict(PARKED, tag_name=tag)
+        fake = self.fake({('GET', API + '/releases?per_page=100&page=1'): [],
+                          ('POST', API + '/releases'): lambda body: dict(parked),
+                          ('GET', API + '/releases/88'): parked,
+                          ('POST', f'https://uploads.github.com/repos/{REPO}/releases/88/assets'): {'id': 1}})
+        self.assertEqual(release.park(REPO, tag, 'a' * 40, aab),
+                         {'release_id': '88', 'sha256': hashlib.sha256(b'aab').hexdigest()})
+        created = json.loads(next(c[2] for c in fake.calls if c[:2] == ('POST', API + '/releases')))
+        self.assertIn('Play internal upload', created['name'])
+
+    def test_unpark_play_returns_the_aab_key(self):
+        good = hashlib.sha256(b'aab').hexdigest()
+        tag = 'ci-play-debug-pr-3'
+        routes = {('GET', API + '/releases/88'): dict(PARKED, tag_name=tag, assets=[{'id': 3, 'name': 'a.aab'}]),
+                  ('GET', API + '/releases/assets/3'): b'aab'}
+        self.fake(routes)
+        dest = self.temp()
+        self.assertEqual(release.unpark(REPO, '88', tag, good, dest), {'aab': str(dest / 'a.aab')})
+        self.fake({**routes, ('GET', API + '/releases/88'): dict(PARKED, tag_name=tag, assets=[{'id': 3, 'name': 'a.ipa'}])})
+        with self.assertRaisesRegex(ValueError, 'exactly one AAB'):
+            release.unpark(REPO, '88', tag, good, self.temp())
+
+    def test_discard_accepts_a_play_parking_draft(self):
+        tag = 'ci-play-debug-pr-3'
+        fake = self.fake({('GET', API + '/releases/88'): dict(PARKED, tag_name=tag), ('DELETE', API + '/releases/88'): None})
+        release.discard(REPO, '88', tag)
+        self.assertEqual(fake.calls[-1][:2], ('DELETE', API + '/releases/88'))
 
     def test_unpark_requires_one_ipa_with_the_reported_digest(self):
         good = hashlib.sha256(b'ipa-bytes').hexdigest()

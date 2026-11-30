@@ -238,8 +238,14 @@ def not_found(error):
 
 
 RELEASE_TAG = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+')
-# amper-debug parks its staging IPA for ios-publish under ci-testflight-<prepare's debug tag>: one draft per PR.
-PARK_TAG = re.compile(r'ci-testflight-debug-(pr|run)-[1-9][0-9]*')
+# amper-debug parks its staging IPA for ios-publish under ci-testflight-<prepare's debug tag> and its debug AAB for
+# play-publish under ci-play-<same tag>: one draft per PR and kind.
+PARK_TAG = re.compile(r'ci-(testflight|play)-debug-(pr|run)-[1-9][0-9]*')
+PARK_SUFFIX = {'ci-testflight-': '.ipa', 'ci-play-': '.aab'}
+
+
+def park_suffix(tag):
+    return next(suffix for prefix, suffix in PARK_SUFFIX.items() if tag.startswith(prefix))
 
 
 def check_target(repo, tag, kind=RELEASE_TAG):
@@ -322,12 +328,15 @@ def upload(repo, release_id, tag, files, kind=RELEASE_TAG):
     return dict(checksums=' '.join(sums))
 
 
-def park(repo, tag, sha, ipa):
-    """amper-debug ios-build: replace this PR's parking draft with one holding only the staging IPA.
-    A draft (never a prerelease) creates no tag and fires no release event in the source repo."""
+def park(repo, tag, sha, artifact):
+    """amper-debug: replace this PR's parking draft with one holding only the staging IPA (ci-testflight-) or the
+    debug AAB (ci-play-). A draft (never a prerelease) creates no tag and fires no release event in the source repo."""
     check_target(repo, tag, PARK_TAG)
-    if not re.fullmatch('[0-9a-f]{40}', sha) or not str(ipa).endswith('.ipa'):
-        raise ValueError('park takes a full source SHA and one .ipa')
+    suffix = park_suffix(tag)
+    if not re.fullmatch('[0-9a-f]{40}', sha) or not str(artifact).endswith(suffix):
+        raise ValueError(f'park takes a full source SHA and one {suffix} matching the tag')
+    upload_name = 'TestFlight upload' if suffix == '.ipa' else 'Play internal upload'
+    kind, job = ('Staging IPA', 'ios-publish') if suffix == '.ipa' else ('Debug AAB', 'play-publish')
     for page in range(1, 11):
         batch = http('GET', f'{API}repos/{repo}/releases?per_page=100&page={page}')
         for stale in [r for r in batch if r.get('draft') and r.get('tag_name') == tag]:
@@ -335,23 +344,25 @@ def park(repo, tag, sha, ipa):
         if len(batch) < 100:
             break
     created = api_json('POST', f'repos/{repo}/releases', dict(
-        tag_name=tag, target_commitish=sha, name=f'{tag} (CI hand-off; deleted after the TestFlight upload)',
-        body='Staging IPA parked by amper-debug for its ios-publish job. Do not publish.', draft=True, prerelease=False))
+        tag_name=tag, target_commitish=sha, name=f'{tag} (CI hand-off; deleted after the {upload_name})',
+        body=f'{kind} parked by amper-debug for its {job} job. Do not publish.', draft=True, prerelease=False))
     if not created.get('draft') or created.get('tag_name') != tag:
         raise ValueError('GitHub did not return the expected parking draft')
     release_id = str(created['id'])
-    digest = upload(repo, release_id, tag, [ipa], PARK_TAG)['checksums'].split(':', 1)[1]
+    digest = upload(repo, release_id, tag, [artifact], PARK_TAG)['checksums'].split(':', 1)[1]
     return dict(release_id=release_id, sha256=digest)
 
 
 def unpark(repo, release_id, tag, expected, dest):
-    """amper-debug ios-publish: download the one parked IPA by ID, requiring the digest ios-build reported."""
+    """amper-debug ios-publish / play-publish: download the one parked IPA or AAB by ID, requiring the reported digest."""
     found = get_draft(repo, release_id, tag, PARK_TAG)
     if not re.fullmatch('[0-9a-f]{64}', expected):
         raise ValueError('Malformed expected SHA-256')
     assets = found.get('assets', [])
-    if len(assets) != 1 or not assets[0]['name'].endswith('.ipa') or not SAFE_NAME.fullmatch(assets[0]['name']):
-        raise ValueError(f'The parking draft must hold exactly one IPA; found {[a["name"] for a in assets]}')
+    suffix = park_suffix(tag)
+    kind = suffix[1:].upper()
+    if len(assets) != 1 or not assets[0]['name'].endswith(suffix) or not SAFE_NAME.fullmatch(assets[0]['name']):
+        raise ValueError(f'The parking draft must hold exactly one {kind}; found {[a["name"] for a in assets]}')
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     target = dest / assets[0]['name']
@@ -359,8 +370,8 @@ def unpark(repo, release_id, tag, expected, dest):
         http('GET', f'{API}repos/{repo}/releases/assets/{assets[0]["id"]}', headers={'Accept': 'application/octet-stream'}, out=out)
     if sha256(target) != expected:
         target.unlink()
-        raise ValueError(f'{target.name} does not match the SHA-256 ios-build uploaded')
-    return dict(ipa=str(target))
+        raise ValueError(f'{target.name} does not match the SHA-256 the build job uploaded')
+    return {suffix[1:]: str(target)}
 
 
 def discard(repo, release_id, tag):
@@ -479,7 +490,7 @@ def main(argv=None):
         'verify-assets': ('assets', 'notes'),
         'check-token': ('secrets_file',),
         'check-cache': ('secrets_file',),
-        'park': ('repo', 'tag', 'sha', 'ipa'),
+        'park': ('repo', 'tag', 'sha', 'artifact'),
         'unpark': ('repo', 'release_id', 'tag', 'expected', 'dest'),
         'discard': ('repo', 'release_id', 'tag'),
         'check-mapping-id': ('resource_file',),
@@ -521,7 +532,7 @@ def main(argv=None):
     elif args.command == 'check-cache':
         check_cache(args.secrets_file, args.files)
     elif args.command == 'park':
-        out(park(args.repo, args.tag, args.sha, args.ipa))
+        out(park(args.repo, args.tag, args.sha, args.artifact))
     elif args.command == 'unpark':
         out(unpark(args.repo, args.release_id, args.tag, args.expected, args.dest))
     elif args.command == 'discard':
