@@ -333,13 +333,17 @@ const commentResults = {
   absent: 'Closed',
 };
 
+// A run link: the GitHub run page, or the ci.lascade.com sealed-log viewer the
+// runner workflow links to (RUN_URL). Both forms carry no Markdown-active characters.
+const runUrlPattern = /^(?:https:\/\/github\.com\/Lascade-Co\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+(?:\/attempts\/\d+)?|https:\/\/ci\.lascade\.com\/\?repo=[A-Za-z0-9_.-]+&run=\d+&attempt=\d+)$/;
+
 // The single PR comment. Every interpolated value is validated first, so the
 // body cannot carry Markdown or HTML from the payload.
 export function previewCommentBody(plan, { result, previewUrl, runUrl }) {
   assert(plan?.target === 'pr' && Number.isInteger(plan.pr_number) && plan.pr_number >= 1 && plan.pr_number <= 9999999, 'Invalid PR Preview comment plan');
   assert(/^[a-f0-9]{40}$/.test(plan.sha), 'Invalid commit SHA');
   assert(Object.hasOwn(commentResults, result), 'Invalid comment result');
-  assert(typeof runUrl === 'string' && /^https:\/\/github\.com\/Lascade-Co\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+(?:\/attempts\/\d+)?$/.test(runUrl), 'Invalid run URL');
+  assert(typeof runUrl === 'string' && runUrlPattern.test(runUrl), 'Invalid run URL');
   const name = `pr-${plan.pr_number}`;
   const commit = `\`${plan.sha.slice(0, 7)}\` (${plan.sha})`;
   const detail = {

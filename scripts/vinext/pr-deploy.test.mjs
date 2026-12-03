@@ -750,3 +750,21 @@ test('CLI verify-source refuses a PR head that targets a different Worker than b
   assert.equal(dev.exitCode, undefined, dev.errors.join('\n'));
   assert.equal(dev.requests.length, 1);
 });
+
+test('comment accepts the ci.lascade.com run link the runner sends, and rejects lookalikes', () => {
+  const plan = { repo: base.repo, sha: base.sha, target: 'pr', pr_number: 42 };
+  const ok = [
+    'https://ci.lascade.com/?repo=actions&run=47229357785&attempt=1',
+    'https://github.com/Lascade-Co/actions/actions/runs/9',
+    'https://github.com/Lascade-Co/actions/actions/runs/9/attempts/2',
+  ];
+  for (const runUrl of ok) assert.match(previewCommentBody(plan, { result: 'failed', runUrl }), new RegExp(runUrl.replace(/[.?&/]/g, '\\$&')));
+  const bad = [
+    'https://ci.lascade.com.evil.test/?repo=actions&run=1&attempt=1',
+    'https://ci.lascade.com/?repo=actions&run=1&attempt=1)[x](https://evil.test',
+    'http://ci.lascade.com/?repo=actions&run=1&attempt=1',
+    'https://ci.lascade.com/?repo=a b&run=1&attempt=1',
+    'https://github.com/Other-Org/actions/actions/runs/9',
+  ];
+  for (const runUrl of bad) assert.throws(() => previewCommentBody(plan, { result: 'failed', runUrl }), /Invalid run URL/);
+});
