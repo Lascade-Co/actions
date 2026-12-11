@@ -128,6 +128,14 @@ jobs:
           if [ -z "$label" ] || [ "$label" = "$HOST" ]; then
             echo "::error::HOST '$HOST' has no label under a zone"; exit 1
           fi
+          # `deploy` deploys $STACK_NAME from this same .env; release tasks must target that
+          # exact stack, not whichever one `docker stack ls` happens to list first. Restricted
+          # to a plain slug because it is interpolated into the remote command line below.
+          case "${STACK_NAME:-}" in
+            "") echo "::warning::STACK_NAME is not set in .env; release tasks will fall back to the first stack on the droplet" ;;
+            *[!A-Za-z0-9_-]*) echo "::warning::STACK_NAME '$STACK_NAME' is not a plain slug; release tasks will fall back to the first stack on the droplet" ;;
+            *) echo "stack=$STACK_NAME" >> "$GITHUB_OUTPUT" ;;
+          esac
           echo "host=$HOST" >> "$GITHUB_OUTPUT"
           echo "ssh_host=ssh-${label//./-}.$zone" >> "$GITHUB_OUTPUT"
           echo "Deploying to $HOST through ssh-${label//./-}.$zone"
@@ -195,64 +203,38 @@ jobs:
             echo "collectstatic=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Resolve server task option
-        id: server-task
-        shell: seal-bash {0}
+      # Release tasks run in a one-off container from the image this deploy pulled, never by
+      # `docker exec` into a running task: the source is bind-mounted but site-packages come
+      # from the image, so an exec into a task still on the old image pairs new code with old
+      # dependencies. See scripts/deploy/release_task.sh.
+      - name: Fetch the release task helper
+        env:
+          RELEASE_URL: https://raw.githubusercontent.com/Lascade-Co/actions/${{ github.workflow_sha }}/scripts/deploy/release_task.sh
         run: |
           set -euo pipefail
-
-          probe_output="$(timeout 10s ./s.sh "shell server" </dev/null 2>&1 || true)"
-          echo "$probe_output"
-
-          if ! printf '%s\n' "$probe_output" | grep -qi "Multiple tasks found for service"; then
-            echo "No interactive task selection prompt detected; using direct server commands."
-            echo "interactive=false" >> "$GITHUB_OUTPUT"
-            echo "option=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          option="$(
-            printf '%s\n' "$probe_output" | awk '
-              match($0, /^[[:space:]]*([0-9]+)\)/, m) {
-                idx = m[1]
-                if (match($0, /Node:[[:space:]]*([^)]*)/, n)) {
-                  node = n[1]
-                  gsub(/^[[:space:]]+|[[:space:]]+$/, "", node)
-                  if (length(node) > 0) {
-                    print idx
-                    exit
-                  }
-                }
-              }
-            '
-          )"
-
-          if [ -z "${option:-}" ]; then
-            option=1
-            echo "Could not detect non-empty Node option. Defaulting to option ${option}."
-          else
-            echo "Selected server task option ${option} (non-empty Node)."
-          fi
-
-          echo "interactive=true" >> "$GITHUB_OUTPUT"
-          echo "option=${option}" >> "$GITHUB_OUTPUT"
-
-      - name: Run Collectstatic in Docker Container (interactive server selection)
-        if: ${{ steps.decide.outputs.collectstatic == 'true' && steps.server-task.outputs.interactive == 'true' }}
-        run: printf '%s\n' "${{ steps.server-task.outputs.option }}" | ./s.sh "shell server run python manage.py collectstatic --no-input"
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 \
+            --retry-max-time 60 --connect-timeout 10 --max-time 20 "$RELEASE_URL" -o "$RUNNER_TEMP/release_task.sh.tmp"
+          test -s "$RUNNER_TEMP/release_task.sh.tmp" || {
+            rm -f "$RUNNER_TEMP/release_task.sh.tmp"
+            echo "::error::release_task.sh is empty or missing at ${{ github.workflow_sha }} -- scripts/deploy/*.sh must land in the same commit as this workflow"
+            exit 1
+          }
+          mv "$RUNNER_TEMP/release_task.sh.tmp" "$RUNNER_TEMP/release_task.sh"
 
       - name: Run Collectstatic in Docker Container
-        if: ${{ steps.decide.outputs.collectstatic == 'true' && steps.server-task.outputs.interactive != 'true' }}
-        run: ./s.sh "shell server run python manage.py collectstatic --no-input"
-
-      - name: Run Migrations in Docker Container (interactive server selection)
-        if: ${{ steps.server-task.outputs.interactive == 'true' }}
-        run: printf '%s\n' "${{ steps.server-task.outputs.option }}" | ./s.sh "shell server run python manage.py migrate"
+        if: ${{ steps.decide.outputs.collectstatic == 'true' }}
+        env:
+          STACK: ${{ steps.extract.outputs.stack }}
+        run: ./s.sh "STACK_NAME='$STACK' bash -s -- python manage.py collectstatic --no-input" < "$RUNNER_TEMP/release_task.sh"
 
       - name: Run Migrations in Docker Container
-        if: ${{ steps.server-task.outputs.interactive != 'true' }}
-        run: ./s.sh "shell server run python manage.py migrate"
+        env:
+          STACK: ${{ steps.extract.outputs.stack }}
+        run: ./s.sh "STACK_NAME='$STACK' bash -s -- python manage.py migrate" < "$RUNNER_TEMP/release_task.sh"
 
+      # The server keeps running the old image until this restart: its port is published
+      # with `mode: host` and it rolls `order: start-first`, so on a single server node swarm
+      # can never place the new task while the old one holds the port.
       - name: Restart server
         if: ${{ steps.decide.outputs.server == 'true' }}
         run: ./s.sh "shell server restart"
