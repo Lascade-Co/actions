@@ -66,3 +66,32 @@ Static Pages callers supply `base_path` and keep their target in that directory'
 `wrangler.json`; there is no central project registry. See `docs/static-pages-deployment.md`.
 Keep npm builds isolated from deployment credentials, validate static artifacts,
 and recheck main HEAD inside the serialized Pages deployment job.
+
+## Backend branch deploys
+
+`deploy-runner.yml` runs `collectstatic` and `migrate` as release tasks in a one-off container
+run from the image the deploy just pulled, through `scripts/deploy/release_task.sh` fed to the
+droplet as `bash -s -- <command...>`. It never `docker exec`s into a running task: the project
+source is bind-mounted into the service but site-packages come from the image, so an exec into a
+task still on the old image pairs new code with old dependencies. The workflow passes the
+`STACK_NAME` from the droplet's `.env` -- the same value `deploy` deploys -- so a release task
+cannot land on a different stack; without it the script falls back to the first stack listed.
+
+The preferred path is for the stack's `main` overlay to be created with `attachable: true`, which
+lets the release container join it directly. A stack created before that flag keeps a
+non-attachable overlay until it is recreated, and an overlay cannot be flipped in place, so a
+non-attachable (or missing) overlay is not an error: the container instead borrows the running
+`<stack>_server` task's network namespace (`--network container:<id>`), and the step says so along
+with how to switch. Only the namespace is borrowed -- the container still runs the spec's image
+with its own site-packages, and nothing executes inside the old container. That fallback does rely
+on the old task outliving the roll, which the host-mode port behaviour below guarantees today. It
+fails only when neither path is available, naming both fixes. Image, environment and bind-mount
+source all come from the `<stack>_server` service's own spec, so nothing project-specific lives in
+this repo; the environment goes to a 0600 temp file that is never printed and is removed on every
+exit path short of SIGKILL, and a multi-line value is rejected since `--env-file` cannot carry one.
+
+The server itself still only picks up a new image through the comment-gated `Restart server`
+step: it publishes its port with `mode: host` and rolls `order: start-first`, so on a single
+server-labelled node swarm can never place the new task while the old one holds the port.
+`scripts/deploy/*.sh` must land in the same commit as the workflow that fetches it at
+`github.workflow_sha`.
