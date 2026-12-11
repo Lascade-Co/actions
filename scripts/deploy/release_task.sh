@@ -101,23 +101,64 @@ else
 fi
 
 # The service's environment carries secrets, so it goes to a 0600 temp file that is
-# never printed and always removed.
+# never printed and always removed. It is NUL-delimited because a value may contain
+# newlines (a private key, a service-account JSON), which is also why `--env-file` is no
+# use here: it is line-based, and those extra lines come back as variable NAMES docker
+# imports from the droplet's own environment. The values are exported instead and passed
+# by name -- `docker run --env NAME` reads each value from its own environment, so no
+# secret reaches the command line. That makes it load-bearing that docker inherits this
+# shell's environment: it must never be wrapped in `sudo` or anything else that scrubs it.
+# The values travel through execve(), so one over ~128 KiB (MAX_ARG_STRLEN) cannot be passed
+# this way and fails with "Argument list too long" rather than anything more helpful.
 umask 077
 envfile=$(mktemp "${TMPDIR:-/tmp}/release-task-env.XXXXXX")
 trap 'rm -f "$envfile"' EXIT
 docker service inspect "$svc" --format \
-  '{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println .}}{{end}}' > "$envfile"
+  '{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{printf "%s\x00" .}}{{end}}' > "$envfile" \
+  || { echo "::error::release-task: could not read the environment of '$svc'"; exit 1; }
 
-# `--env-file` is line-based, so a value containing a newline arrives as extra lines, which
-# docker reads as variable NAMES to import from this droplet's own environment: it either
-# rejects the file or silently substitutes an unrelated value. A line with no '=' is exactly
-# that case, and is worth naming here rather than leaving as a docker parse error.
-if grep -qv '=' "$envfile"; then
-  echo "::error::release-task: the environment of '$svc' has a multi-line value, which --env-file cannot carry"
-  exit 1
-fi
+env_args=()
+while IFS= read -r -d '' _kv; do
+  _name=${_kv%%=*}
+  # A bare NAME with no '=' carries no value of its own -- it only asks docker to import
+  # the droplet's value, which is never what the service meant. Skip it.
+  if [ "$_name" = "$_kv" ]; then
+    continue
+  fi
+  # Probe in a subshell: bash treats a failed assignment -- a readonly name (UID, EUID,
+  # PPID, SHELLOPTS) or an invalid identifier -- as a fatal error that kills the shell on
+  # the spot, which `!` cannot catch and the EXIT trap above then reports as exit 0. The
+  # subshell absorbs it, so a name we cannot pass fails the deploy loudly instead of
+  # skipping the release task silently. Keep the subshell if this loop is ever reworked.
+  if ! ( export "$_kv" ) 2>/dev/null; then
+    echo "::error::release-task: bash will not export '$_name' from the environment of '$svc'"
+    exit 1
+  fi
+  env_args+=(--env "$_name")
+done < "$envfile"
+
+# Resolved before anything is exported, so a PATH in the service environment cannot
+# decide which binary runs.
+docker_bin=$(command -v docker) \
+  || { echo "::error::release-task: docker is not on PATH"; exit 1; }
+cmd=("$docker_bin" run --rm "${env_args[@]}" --network "$network" \
+  -v "$src:/usr/src/app" -w /usr/src/app "$image" "$@")
 
 echo "release-task: running '$*' in a one-off container from $image"
-# Last command, so its exit status is the script's: a failed migration fails the deploy.
-docker run --rm --env-file "$envfile" --network "$network" -v "$src:/usr/src/app" \
-  -w /usr/src/app "$image" "$@"
+# `export` writes into the shell's one namespace, the same one this script's own variables
+# live in, so an entry named `image`, `src`, `network` or `envfile` would otherwise redirect
+# the run -- or the trap's `rm`. Export only here, in a subshell, with the whole command
+# already in the positional parameters, which `export` cannot touch. Last command, so its
+# exit status is the script's: a failed migration fails the deploy. The `*=*` test below has
+# to stay the exact complement of the skip in the loop above: docker silently DROPS an
+# `--env NAME` whose name it cannot find in its own environment, so a divergence would hand
+# the container a missing setting rather than an error.
+(
+  set -- "${cmd[@]}"
+  while IFS= read -r -d '' _kv; do
+    case "$_kv" in
+      *=*) export "$_kv" ;;
+    esac
+  done < "$envfile"
+  exec "$@"
+)

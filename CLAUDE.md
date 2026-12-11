@@ -87,8 +87,15 @@ with its own site-packages, and nothing executes inside the old container. That 
 on the old task outliving the roll, which the host-mode port behaviour below guarantees today. It
 fails only when neither path is available, naming both fixes. Image, environment and bind-mount
 source all come from the `<stack>_server` service's own spec, so nothing project-specific lives in
-this repo; the environment goes to a 0600 temp file that is never printed and is removed on every
-exit path short of SIGKILL, and a multi-line value is rejected since `--env-file` cannot carry one.
+this repo; the environment is read NUL-delimited into a 0600 temp file that is never printed and is
+removed on every exit path short of SIGKILL, then exported and passed to `docker run` by name
+(`--env NAME`), so multi-line values such as service-account JSON survive and no secret reaches the
+command line -- which also means docker must inherit that environment, so never wrap it in `sudo`.
+`--env-file` is not usable here: it is line-based. The exports happen in a subshell, with the whole
+command already in the positional parameters, because they would otherwise land in the same
+namespace as the script's own variables and an entry named `image` or `envfile` would redirect the
+run. A name bash cannot export fails the deploy; an entry with no `=` carries no value and is
+skipped.
 
 The server itself still only picks up a new image through the comment-gated `Restart server`
 step: it publishes its port with `mode: host` and rolls `order: start-first`, so on a single
