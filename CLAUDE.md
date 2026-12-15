@@ -57,6 +57,10 @@ Never use secret bulk for previews. See
 The reusable trigger accepts source pushes and manual `workflow_dispatch`
 runs on `main` or `dev`.
 
+A source may opt production into an assets-only static companion Worker solely with
+`wrangler.jsonc` `env.static = {name}`; see `docs/vinext-deployment.md`. Keep it generic:
+no registry, project names, framework or file-type assumptions.
+
 Pin control downloads to the runner SHA; retry transport errors with bounded curl
 retries and promote only successful, nonempty temporary downloads.
 

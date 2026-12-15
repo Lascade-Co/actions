@@ -1,4 +1,4 @@
-import { assert, behaviorKeys, bindingKeys, dispatchRoute, dispatchTarget, nonemptyValues, sameBehaviorValue, sourceEnvironment, validateDispatch, validateRateLimits, validateWorkerBehavior } from './config.mjs';
+import { assert, validateStaticWorkerSource, behaviorKeys, bindingKeys, dispatchRoute, dispatchTarget, nonemptyValues, sameBehaviorValue, sourceEnvironment, validateDispatch, validateRateLimits, validateWorkerBehavior } from './config.mjs';
 
 const noPlainVars = source => source.vars === undefined || (source.vars && typeof source.vars === 'object' && !Array.isArray(source.vars) && Object.keys(source.vars).length === 0);
 const behavior = source => Object.fromEntries(behaviorKeys.filter(key => source[key] !== undefined).map(key => [key, source[key]]));
@@ -108,6 +108,7 @@ export function projectFromSource(payload, { pkg, wrangler, submodule_repos }, v
     const [major, minor] = wranglerVersion.split('.').map(Number);
     assert(major > 4 || (major === 4 && minor >= 135), 'Native Previews require Wrangler 4.135.0 or later');
   }
+  const static_worker = validateStaticWorkerSource(wrangler.env?.static, topName);
   const environments = {};
   for (const [envName, infisical_env] of [['staging', 'staging'], ['production', 'prod']]) {
     const source = wrangler.env?.[envName];
@@ -146,6 +147,7 @@ export function projectFromSource(payload, { pkg, wrangler, submodule_repos }, v
     preview_mode: nativePreview ? 'native' : 'alias', preview_name: nativePreview ? target === 'pr' ? `pr-${payload.pr_number}` : 'stg' : undefined,
     preview_config: nativePreview ? wrangler.previews : undefined,
     environments,
+    ...(static_worker ? { static_worker } : {}),
   };
 }
 
