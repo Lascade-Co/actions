@@ -2,7 +2,8 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, re
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { assert, inside, sanitizeConfig, sourceEnvironment } from './config.mjs';
+import { assert, inside, sanitizeConfig, sourceEnvironment, staticWorkerName } from './config.mjs';
+import { validateStaticWorker } from './static-worker.mjs';
 
 export function readSecrets(file) {
   try {
@@ -188,4 +189,5 @@ export function build(plan, { appRoot, envFile, bundleRoot, execute = run, env =
   stageD1Migrations(cwd, bundleRoot, plan);
   validateD1Migrations(bundleRoot, plan);
   validateBundle(bundleRoot, plan);
+  if (staticWorkerName(plan)) validateStaticWorker(bundleRoot);
 }

@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -153,7 +153,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -311,7 +311,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -477,7 +477,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -549,7 +549,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"

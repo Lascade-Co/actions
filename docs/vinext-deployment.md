@@ -89,6 +89,49 @@ Their `name` fields cannot collide with Infisical runtime secrets. Put native
 production rate bindings at the top level and Preview bindings under `previews`
 and `env.staging`; use separate namespace IDs for independent counters.
 
+## Static companion Worker
+
+A source can ask the production release to publish a second, assets-only Worker
+for static files. Nothing about the project, framework or file types is built
+into the runner, and no registry exists here. The opt-in is solely the trusted
+source `wrangler.jsonc`:
+
+```jsonc
+{ "env": { "static": { "name": "any-valid-worker-name" } } }
+```
+
+- `env.static` must be an object with exactly `name`: any valid Worker name
+  different from the application's. No other key is allowed. The companion uses
+  the application's account. The Vinext build never selects this environment.
+- Only `main` (production) deploys it. `dev`, Previews and repositories without
+  `env.static` make no companion call.
+- The source build must emit the fixed generic directory `dist/static-worker`,
+  which becomes `static-worker/` beside `client/` and `server/` in the bundle.
+  Once enabled the directory is required and must hold at least one nonempty
+  real asset (a lone `_headers`, `_redirects` or `.assetsignore`, or empty
+  files, do not count). `_headers` is optional. Both `build` and `deploy` check
+  this, and nothing is uploaded if it fails.
+- The runner writes a temporary Wrangler config in an empty temp directory
+  outside the bundle (so the application's config is never discovered): the
+  companion name, validated account, fixed `compatibility_date`, `assets`
+  pointing at `static-worker/`, `workers_dev: false`, `preview_urls: false`.
+  It has no script, routes, bindings, secrets or Workers Cache. The directory is
+  removed afterwards, and the child environment drops `CLOUDFLARE_ENV` and
+  `WRANGLER_CI_*`.
+- Order: validate the bundle, check freshness, deploy the companion, check
+  freshness again, then deploy the application. A companion failure or a
+  supersession after its upload prevents the app deploy. The companion upload
+  runs under the application's account/Worker lock. Serialization is keyed only
+  by the application Worker, so each application/companion Worker pair must be
+  unique in the account: never share a companion name between applications,
+  or reuse another application's name.
+- A later app failure can leave the companion already updated; the companion
+  must keep serving assets that the still-active app version references.
+
+Rollout order: land the web staging change (which emits `dist/static-worker`),
+then this runner gate, then add `env.static` and run a production release before
+any route is activated on the companion.
+
 ## D1 migrations
 
 D1 migrations are explicit and source-owned. A target opts in by setting

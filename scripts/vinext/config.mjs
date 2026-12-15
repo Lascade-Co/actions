@@ -82,6 +82,22 @@ function resourceBindingNames(bindings) {
   return names;
 }
 
+const workerNamePattern = /^[a-z0-9][a-z0-9-]{0,62}$(?![\s\S])/;
+
+// A source opts a production deployment into a static companion Worker with
+// `env.static = { name }` in its trusted wrangler.jsonc. The name is any valid
+// Worker name distinct from the application's; it shares the application's account.
+export function validateStaticWorkerSource(value, workerName) {
+  if (value === undefined) return undefined;
+  assert(plainObject(value) && Object.keys(value).length === 1 && typeof value.name === 'string' && workerNamePattern.test(value.name),
+    'Source env.static must contain only a valid Worker name');
+  assert(value.name !== workerName, 'The static companion Worker must differ from the application Worker');
+  return { name: value.name };
+}
+
+// The companion Worker is only ever deployed with production.
+export const staticWorkerName = plan => plan?.target === 'production' ? plan.project?.static_worker?.name : undefined;
+
 export function normalizeProjectSlug(value) {
   const slug = value === undefined ? '' : value;
   assert(typeof slug === 'string' && !/[^a-zA-Z0-9_-]/.test(slug), 'Expected an optional, valid Infisical project slug');
@@ -171,6 +187,7 @@ export function prepare(payload, project) {
     assert(Array.isArray(project[key]) && new Set(project[key]).size === project[key].length && project[key].every(v => variable.test(v) && !reserved.test(v)), `Invalid ${key}`);
   }
   assert(project.runtime_secrets.every(v => !project.build_variables.includes(v) && !v.startsWith('NEXT_PUBLIC_')), 'Runtime secrets must not overlap public/build variables');
+  validateStaticWorkerSource(project.static_worker, project.worker_name);
   const assetBinding = project.asset_binding ?? 'ASSETS';
   assert(typeof assetBinding === 'string' && variable.test(assetBinding), 'Source must declare a valid asset binding');
   const environmentName = sourceEnvironment(target);
