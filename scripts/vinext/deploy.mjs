@@ -7,6 +7,7 @@ import { assert, staticWorkerName } from './config.mjs';
 import { deployStaticWorker, validateStaticWorker } from './static-worker.mjs';
 import { readSecrets, selectValues, validateBundle, validateD1Migrations, run } from './build.mjs';
 import { assertBaseWorker } from './source.mjs';
+import { stagingAccess, stagingAccessNames, usesStagingAccess, wrapEntry } from './staging-access.mjs';
 
 export async function request(url, token, options = {}) {
   const response = await fetch(url, {
@@ -34,7 +35,7 @@ export async function isCurrent(plan, github) {
 
 function cloudflareEnvironment(plan, env) {
   const childEnv = { ...env, CLOUDFLARE_ACCOUNT_ID: plan.project.account_id, WRANGLER_SEND_METRICS: 'false', CI: 'true' };
-  for (const key of Object.keys(childEnv)) if (key === 'CLOUDFLARE_ENV' || key === 'GH_TOKEN' || key === 'GITHUB_TOKEN' || key.startsWith('INFISICAL_') || plan.project.runtime_secrets.includes(key)) delete childEnv[key];
+  for (const key of Object.keys(childEnv)) if (key === 'CLOUDFLARE_ENV' || key === 'GH_TOKEN' || key === 'GITHUB_TOKEN' || key.startsWith('INFISICAL_') || stagingAccessNames.includes(key) || plan.project.runtime_secrets.includes(key)) delete childEnv[key];
   return childEnv;
 }
 
@@ -145,7 +146,7 @@ async function activeOrUndefined(cloudflare, workerPath) {
   }
 }
 
-async function deployNative(plan, { configPath, secrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp }) {
+async function deployNative(plan, { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp }) {
   // Staging (stg) and PR Previews never change the active production deployment.
   const nativePreview = plan.target === 'staging' || plan.target === 'pr';
   const workerPath = `/accounts/${plan.project.account_id}/workers/scripts/${plan.project.worker_name}`;
@@ -190,9 +191,9 @@ async function deployNative(plan, { configPath, secrets, wranglerBin, env, execu
       assert(deployment.annotations?.['workers/tag'] === tag, 'Latest Preview deployment differs from the uploaded source');
       const bindings = deployment.env ?? {};
       assert(bindings && typeof bindings === 'object' && !Array.isArray(bindings), 'Cloudflare returned no Preview bindings');
-      const secrets = Object.entries(bindings).filter(([, binding]) => binding?.type === 'secret_text' || binding?.type === 'secret_key');
-      assert(secrets.every(([name, binding]) => binding.type === 'secret_text' && plan.project.runtime_secrets.includes(name)), 'Preview deployment contains an unexpected secret binding');
-      assert(plan.project.runtime_secrets.every(name => bindings[name]?.type === 'secret_text'), 'Preview deployment is missing a required secret binding');
+      const deployed = Object.entries(bindings).filter(([, binding]) => binding?.type === 'secret_text' || binding?.type === 'secret_key');
+      assert(deployed.every(([name, binding]) => binding.type === 'secret_text' && previewSecrets.includes(name)), 'Preview deployment contains an unexpected secret binding');
+      assert(previewSecrets.every(name => bindings[name]?.type === 'secret_text'), 'Preview deployment is missing a required secret binding');
       assert(isDeepStrictEqual(after, before), 'Native Preview deployment unexpectedly changed active production');
       if (plan.target !== 'pr') return { state: 'deployed', preview_name: preview.name, preview_id: preview.id, deployment_id: deployment.id };
       // Display only: an unexpected URL shape is dropped, never a failed deploy.
@@ -219,10 +220,12 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
     await assertBaseWorker(plan, github);
   }
   const values = readSecrets(envFile);
-  const secrets = selectValues(values, plan.project.runtime_secrets);
+  const access = stagingAccess(plan, env);
+  const secrets = { ...selectValues(values, plan.project.runtime_secrets), ...access };
   const release = JSON.parse(readFileSync(join(bundleRoot, 'vinext-release.json'), 'utf8'));
   assert(isDeepStrictEqual(release, { repo: plan.repo, sha: plan.sha, target: plan.target, worker: plan.project.worker_name }), 'Artifact release does not match dispatch');
-  const { config, configPath } = validateBundle(bundleRoot, plan);
+  const bundle = validateBundle(bundleRoot, plan);
+  const { configPath } = bundle;
   validateD1Migrations(bundleRoot, plan);
   // A source that opted in to a static companion Worker must stage its assets.
   if (staticWorkerName(plan)) validateStaticWorker(bundleRoot);
@@ -236,12 +239,16 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
     return isCurrent(plan, github);
   };
   // Re-sanitize on the clean runner, not just in the application build job.
+  let config = bundle.config;
+  const previewSecrets = [...plan.project.runtime_secrets, ...Object.keys(access ?? {})];
+  if (access) config = { ...wrapEntry(configPath, config), secrets: { required: previewSecrets } };
+  else if (usesStagingAccess(plan)) console.log('No staging access token is configured; this Preview cannot reach staging sites behind the login');
   writeFileSync(configPath, JSON.stringify(config));
   if (!await isCurrent(plan, github)) return { state: 'superseded' };
   // An unmerged PR's SQL never runs; prepare already refuses PR plans with migrations.
   const migrated = plan.target === 'pr' ? false : applyD1Migrations(plan, { bundleRoot, wranglerBin, env, execute });
   if (migrated && !await isCurrent(plan, github)) return { state: 'superseded' };
-  if (plan.project.preview_mode === 'native') return deployNative(plan, { configPath, secrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp });
+  if (plan.project.preview_mode === 'native') return deployNative(plan, { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp });
   const workerPath = `/accounts/${plan.project.account_id}/workers/scripts/${plan.project.worker_name}`;
   const versionsForWorker = () => listVersions(cloudflare, workerPath);
   const active = async () => {

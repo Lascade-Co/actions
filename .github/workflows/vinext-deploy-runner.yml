@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -153,7 +153,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -311,7 +311,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -388,6 +388,8 @@ jobs:
           INFISICAL_ENV_FILE: ${{ github.workspace }}/vinext-runtime.json
           WRANGLER_BIN: ${{ runner.temp }}/vinext-tools/node_modules/wrangler/bin/wrangler.js
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          STAGING_ACCESS_CLIENT_ID: ${{ secrets.STAGING_ACCESS_CLIENT_ID }}
+          STAGING_ACCESS_CLIENT_SECRET: ${{ secrets.STAGING_ACCESS_CLIENT_SECRET }}
           GH_TOKEN: ${{ steps.source-token.outputs.token }}
         run: node control/scripts/vinext/cli.mjs deploy
 
@@ -402,6 +404,8 @@ jobs:
           INFISICAL_ENV_FILE: ${{ github.workspace }}/vinext-runtime.json
           WRANGLER_BIN: ${{ runner.temp }}/vinext-tools/node_modules/wrangler/bin/wrangler.js
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          STAGING_ACCESS_CLIENT_ID: ${{ secrets.STAGING_ACCESS_CLIENT_ID }}
+          STAGING_ACCESS_CLIENT_SECRET: ${{ secrets.STAGING_ACCESS_CLIENT_SECRET }}
           GH_TOKEN: ${{ steps.source-token.outputs.token }}
         run: node control/scripts/vinext/cli.mjs deploy
 
@@ -477,7 +481,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -549,7 +553,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
