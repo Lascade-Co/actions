@@ -192,7 +192,8 @@ async function deployNative(plan, { configPath, secrets, previewSecrets, wrangle
       const bindings = deployment.env ?? {};
       assert(bindings && typeof bindings === 'object' && !Array.isArray(bindings), 'Cloudflare returned no Preview bindings');
       const deployed = Object.entries(bindings).filter(([, binding]) => binding?.type === 'secret_text' || binding?.type === 'secret_key');
-      assert(deployed.every(([name, binding]) => binding.type === 'secret_text' && previewSecrets.includes(name)), 'Preview deployment contains an unexpected secret binding');
+      // Wrangler keeps a Preview's earlier secrets, so a removed staging token stays bound.
+      assert(deployed.every(([name, binding]) => binding.type === 'secret_text' && [...previewSecrets, ...stagingAccessNames].includes(name)), 'Preview deployment contains an unexpected secret binding');
       assert(previewSecrets.every(name => bindings[name]?.type === 'secret_text'), 'Preview deployment is missing a required secret binding');
       assert(isDeepStrictEqual(after, before), 'Native Preview deployment unexpectedly changed active production');
       if (plan.target !== 'pr') return { state: 'deployed', preview_name: preview.name, preview_id: preview.id, deployment_id: deployment.id };

@@ -266,6 +266,22 @@ test('a preview deploys as before when no token is configured', () => withDirect
   assert.equal(seen.config.main, 'index.js');
 }));
 
+// Wrangler keeps a Preview's earlier secrets when a later upload leaves them out.
+for (const target of ['staging', 'pr']) test(`a ${target} preview still deploys after the token is removed`, () => withDirectory(async root => {
+  const seen = await runDeploy(root, target, {}, ['APP_SECRET', ...stagingAccessNames]);
+  assert.equal(seen.result.state, 'deployed');
+  assert.deepEqual(seen.secrets, appSecrets);
+  assert.equal(seen.config.main, 'index.js');
+}));
+
+test('a preview still refuses any other unexpected secret', () => withDirectory(async root => {
+  await assert.rejects(() => runDeploy(root, 'pr', {}, ['APP_SECRET', 'OTHER_SECRET']), /unexpected secret binding/);
+}));
+
+test('production still refuses a token left on its version', () => withDirectory(async root => {
+  await assert.rejects(() => runDeploy(root, 'production', {}, ['APP_SECRET', ...stagingAccessNames]), /Unexpected remote secrets/);
+}));
+
 test('a production deploy never sees the token', () => withDirectory(async root => {
   const seen = await runDeploy(root, 'production', { ...token }, ['APP_SECRET']);
   assert.equal(seen.result.state, 'deployed');

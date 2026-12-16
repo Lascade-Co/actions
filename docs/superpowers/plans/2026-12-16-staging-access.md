@@ -114,4 +114,4 @@ In this order, as each step needs the one before it.
 - [ ] **Step 6:** In the other native-preview apps, change Infisical staging values that still use an old `staging.<name>` address to `staging-<name>`, then redeploy `stg` and the open PR previews.
 - [ ] **Step 7:** Check one server-rendered page or API route per app. Report which work, and which now fail for a staging-side reason.
 
-**To undo:** remove the two secrets from Infisical and from this repo, then redeploy. Previews go back to today's behaviour.
+**To undo:** remove the two secrets from Infisical and from this repo, redeploy the previews, then revoke the token in Cloudflare. Previews go back to today's behaviour. Wrangler keeps the old value bound until a preview is deleted, so don't revert the runner code instead.

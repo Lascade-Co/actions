@@ -84,8 +84,14 @@ from server-side code, with no change in the app:
 The token lives in Infisical, which syncs it to this repository's Actions
 secrets. To change it, update Infisical, then redeploy the open Previews: each
 one keeps the value it was deployed with. Renewing the token's expiry in
-Cloudflare keeps the same secret and needs no redeploy. With neither secret set,
-Previews deploy without it and the log says so; with only one set, they fail.
+Cloudflare keeps the same secret and needs no redeploy. With only one of the two
+secrets set, native Previews fail.
+
+To turn this off, remove both secrets and redeploy the open Previews. They deploy
+unwrapped and the log says so. Wrangler keeps a Preview's earlier secrets, so the
+old value stays bound, unused, until that Preview is deleted: revoke the token in
+Cloudflare as well. Don't revert the runner code while such Previews exist; the
+older check would refuse them.
 
 The staging site must also accept the token, which is set where its access rules
 are kept. A login page in place of an API response means it doesn't.
