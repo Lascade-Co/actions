@@ -52,7 +52,9 @@ Wrangler 4.135 warns on and ignores it. Reject plaintext Wrangler `vars` for nat
 Preview projects. Wrangler writes asset progress to stdout even with
 `preview --json`, so verify the tagged deployment and secret bindings through
 the Cloudflare Preview API. Serialize both targets by account/Worker.
-Never use secret bulk for previews. See
+Never use secret bulk for previews. Native Previews only: the deploy step adds the
+central staging access token and wraps the built entry so global `fetch` signs in to
+staging hosts; keep production and the legacy alias free of both. See
 `docs/vinext-deployment.md` before changing the shared runner.
 The reusable trigger accepts source pushes and manual `workflow_dispatch`
 runs on `main` or `dev`.

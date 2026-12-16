@@ -64,6 +64,38 @@ level and `env.production`. Sanitization keeps the staging binding under
 VPC Service binding names cannot also be Infisical runtime secret names. The
 runner does not create services or change their network connectivity.
 
+## Staging sites behind the login
+
+Our staging sites (`https://staging-*.lascade.com`) sit behind a Cloudflare
+Access login. The runner lets native Previews (`stg` and `pr-<N>`) reach them
+from server-side code, with no change in the app:
+
+- The deploy step adds one central Access service token as the runtime secrets
+  `STAGING_ACCESS_CLIENT_ID` and `STAGING_ACCESS_CLIENT_SECRET`. A project must
+  not use either name itself.
+- It puts a small entry in front of the built one. That entry replaces global
+  `fetch` before the app loads, so requests to those hosts carry the token.
+  Other hosts get the request unchanged, and a redirect away from staging does
+  not take the token with it. After a redirect, `response.redirected` is `false`.
+- Production deploys and the legacy `dev` alias are never wrapped and never get
+  the token. Neither do calls made by the browser, or through a service or VPC
+  binding.
+
+The token lives in Infisical, which syncs it to this repository's Actions
+secrets. To change it, update Infisical, then redeploy the open Previews: each
+one keeps the value it was deployed with. Renewing the token's expiry in
+Cloudflare keeps the same secret and needs no redeploy. With only one of the two
+secrets set, native Previews fail.
+
+To turn this off, remove both secrets and redeploy the open Previews. They deploy
+unwrapped and the log says so. Wrangler keeps a Preview's earlier secrets, so the
+old value stays bound, unused, until that Preview is deleted: revoke the token in
+Cloudflare as well. Don't revert the runner code while such Previews exist; the
+older check would refuse them.
+
+The staging site must also accept the token, which is set where its access rules
+are kept. A login page in place of an API response means it doesn't.
+
 ## Workers Cache and rate limits
 
 Source-owned `cache` and Worker-entrypoint `exports` configuration is retained

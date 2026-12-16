@@ -68,7 +68,7 @@ export function validateWorkerBehavior(value) {
 export const sameBehaviorValue = (key, left, right) => isDeepStrictEqual(left, right) ||
   (key === 'exports' && Object.keys(left ?? {}).length === 0 && Object.keys(right ?? {}).length === 0);
 
-function resourceBindingNames(bindings) {
+export function resourceBindingNames(bindings) {
   const names = new Set();
   const visit = value => {
     if (!value || typeof value !== 'object') return;
