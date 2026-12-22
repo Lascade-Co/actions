@@ -108,3 +108,16 @@ step: it publishes its port with `mode: host` and rolls `order: start-first`, so
 server-labelled node swarm can never place the new task while the old one holds the port.
 `scripts/deploy/*.sh` must land in the same commit as the workflow that fetches it at
 `github.workflow_sha`.
+
+## TARS delivery
+
+`tars-ci.yml`, `tars-deploy.yml` and `tars-unlock.yml` are dispatched by the private `Lascade-Co/TARS`
+repo, which owns the triggers. Action versions must match `release/lock.json` there
+(`scripts/tars/tars_lock_outputs.py` checks), so bump both together. The lock's `render_cli` section
+pins the private `ta-render` release asset; never print, cache or upload it unsealed.
+Keep the Go and Docker build caches off and the CI Postgres on `--log-driver none`: all three would
+expose private TARS code here. `docker/build-push-action` output is still public.
+Repairing an interrupted deploy uses the older release's own deployer when it has
+`deploy/stack.mcp.yml` (a TADA release). That rollback also needs `MAPTILER_API_KEY` in Infisical;
+remove both once no TADA release can be restored. The repair may still refuse and need a person.
+No workflow runs `scripts/tars/test_tars_delivery.py`; run it locally after changing these files.
