@@ -20,7 +20,7 @@ Infisical `/Local-Properties` and `/Build`, release keystore/Firebase inputs and
 mapping upload enabled. It retains AAB, universal APK, native debug symbols and R8 mapping.
 The `gradle` OCI dependency bundle is restored with latest fallback and published on a miss.
 
-`ios-build` runs the source `scripts/ci/ios_release.py` on the free arm64 `macos-26` runner
+`ios-build` runs the source `scripts/ci/ios_release.py` on the free arm64 `macos-latest` runner
 (paid `macos-26-xlarge` is not allowed), Xcode 26.6, 90-minute timeout, Release configuration,
 production Infisical `/Local-Properties` rendered to `local.properties` exactly as the Staging
 job does, the production `google-services.json` from `/Build`, and the source-owned Native link
@@ -196,8 +196,8 @@ Replace `release_id` with the published GitHub release's numeric ID
 (`gh api repos/Lascade-Co/travel-animator/releases/tags/vX.Y.Z --jq .id`). Omit `submit` (or
 set `true`) to submit for review as `publish-kmp` does. Optional `ios_uploaded: true` skips the
 upload check. Omit `stores` (or include `"ios"`): a `stores` array without `"ios"` makes this retrigger a
-reported skip. The token needs Contents write access on `Lascade-Co/actions`. The dispatch starts a
-macOS Actions run in this repository.
+reported skip. The token needs Contents write access on `Lascade-Co/actions`. The dispatch starts an
+Actions run on `ubuntu-latest` in this repository.
 
 Final offline validation, 2026-10-24: 51 central KMP tests, 20 App Store fake-client tests and
 7 existing release-note tests passed. All three affected central workflows passed actionlint

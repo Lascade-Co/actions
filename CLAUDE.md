@@ -16,6 +16,14 @@ This repo contains GitHub actions that are invokend by `repository_dispatch` / `
 - After changing `scripts/seal` or `actions/seal*`, move the `seal-v1` tag once tests pass on `main` (see `docs/sealed-output.md`).
 
 
+## Apple runners
+
+GitHub's Mac runners are often unavailable: a job that gets none is cancelled after 15 minutes. Use a Mac only
+to build, sign or archive. Upload IPAs from `ubuntu-latest` with `scripts/ios/upload_ipa.py`, not `altool`
+(`ios-build-release.yml` still uses `altool` on a Mac: it has no known caller, so its `increment_version.sh` is untested on Linux).
+Mac jobs use `macos-latest`, except jobs that need Xcode 27: it exists only on the `xcode-27` image.
+`scripts/ios/test_upload_ipa.py` checks this; no workflow runs it, so run it after changing these jobs.
+
 ## Vinext deployment
 
 Vinext deployments are source-owned: fetch `package.json`, `wrangler.jsonc`,

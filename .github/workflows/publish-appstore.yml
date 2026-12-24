@@ -25,7 +25,8 @@ defaults:
 
 jobs:
   publish:
-    runs-on: macos-26
+    # Uploading needs no Mac: the App Store Connect API takes the signed IPA over HTTPS.
+    runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 120
     steps:

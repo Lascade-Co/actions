@@ -43,7 +43,7 @@ Build behavior belongs to the app's tested entrypoints:
 | `scripts/ci/ios-testflight.sh --build-suffix N --skip-resolve` | Generate source version, link optimized Staging framework, archive and export; outputs `ipa_path`, `dsym_path`, `build_number`, `timings_path`, `memory_path`. Never uploads. |
 
 JDK 25 is installed without Java's dependency cache. iOS builds on the free standard
-arm64 `macos-26` (7 GB) and explicitly selects Xcode 26.6; the source repository links with Kotlin/Native
+arm64 `macos-latest` (macOS 26, 7 GB) and explicitly selects Xcode 26.6; the source repository links with Kotlin/Native
 release caches. The Intel `macos-26-intel` trial timed out with the link still running after 41 minutes. Linux uses `ubuntu-latest`. No iOS
 native, device, screenshot or instrumented tests run in the hosted check job.
 The app's complete local acceptance gate remains separate.
@@ -79,14 +79,15 @@ The committed export mapping must match the exact profile names in
 [kmp-apple-setup.md](kmp-apple-setup.md).
 
 The build uploads dSYMs using the checked-out Firebase SDK and the source Staging
-Firebase plist. A separate macOS job uploads the retained IPA with `altool
---upload-package`, using a temporary private-key file deleted on success or
-failure. That job neither waits for processing nor calls the tester-group API. Successful
+Firebase plist. A separate `ubuntu-latest` job uploads the retained IPA with
+`scripts/ios/upload_ipa.py` (App Store Connect build upload API, no Mac needed) and
+waits up to 15 minutes for Apple's validation verdict. It neither waits for TestFlight
+processing nor calls the tester-group API. Successful
 upload comments explicitly say Apple processing is pending.
 
 ## What to Test notes
 
-`altool` cannot set TestFlight notes, so after a successful `ios-publish` the
+The upload cannot set TestFlight notes, so after a successful `ios-publish` the
 `ubuntu-latest` job `testflight-notes` sets them through the App Store Connect API.
 `ios-publish` reads the uploaded IPA's bundle ID, marketing version and build number
 (`scripts/ios/testflight_notes.py identity`) after the upload, in steps that cannot
@@ -164,7 +165,6 @@ git diff --check
 The current Action versions were checked against official GitHub releases on
 2026-10-23. `create-github-app-token` uses the exact `v3.3.0` tag: this release's
 `client-id` input is absent from actionlint's older built-in `v3` metadata.
-Installed Xcode 26.6 `altool` 26.40.1 help verifies the package-upload API-key form.
 [Xcode runner inventory](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md),
 [Gradle selective caching](https://github.com/gradle/actions/blob/main/docs/setup-gradle.md),
 [Infisical file export](https://github.com/Infisical/secrets-action/blob/v1.0.18/src/index.ts),

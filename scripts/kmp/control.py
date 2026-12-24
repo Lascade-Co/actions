@@ -173,61 +173,16 @@ def push_fix(branch, sha):
     output({'pushed': 'true'})
 
 
-ALTOOL_ERROR = re.compile(r'ERROR: \[[^\]]*\] (.+)')
-
-
-def altool_errors(output, limit=2):
-    """Apple's own failure reasons from altool output, shortened, without the generic exit line."""
-    messages = []
-    for line in output.splitlines():
-        match = ALTOOL_ERROR.search(line)
-        if match and not match[1].startswith('ExitFailure'):
-            text = ' '.join(match[1].split())
-            messages.append(text if len(text) <= 300 else text[:299] + '…')
-    return list(dict.fromkeys(messages))[:limit]
-
-
-def workflow_escape(text):
-    return text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-
-
-def upload_ipa(path):
-    key_id = os.environ['APPSTORE_API_KEY_ID']
-    issuer = os.environ['APPSTORE_ISSUER_ID']
-    if not re.fullmatch('[A-Za-z0-9]+', key_id):
-        raise ValueError('Invalid App Store key ID')
-    folder = Path(os.environ['RUNNER_TEMP']) / 'kmp-appstore-keys'
-    folder.mkdir(mode=0o700, exist_ok=True)
-    key = folder / f'AuthKey_{key_id}.p8'
-    try:
-        key.write_text(os.environ['APPSTORE_API_PRIVATE_KEY'])
-        key.chmod(0o600)
-        env = dict(os.environ, API_PRIVATE_KEYS_DIR=str(folder))
-        result = subprocess.run(['xcrun', 'altool', '--upload-package', path,
-                                 '--api-key', key_id, '--api-issuer', issuer], env=env,
-                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        print(result.stdout, end='')
-        if result.returncode:
-            # Point the run page and Telegram at Apple's reason instead of only the exit code.
-            for message in altool_errors(result.stdout):
-                print(f'::error title=App Store upload::{workflow_escape(message)}')
-            raise subprocess.CalledProcessError(result.returncode, 'altool --upload-package')
-    finally:
-        key.unlink(missing_ok=True)
-        folder.rmdir()
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
-    for command in ['validate', 'resolve', 'android-inputs', 'ios-inputs', 'metadata', 'lint-state', 'push-fix', 'upload-ipa', 'local-properties']:
+    for command in ['validate', 'resolve', 'android-inputs', 'ios-inputs', 'metadata', 'lint-state', 'push-fix', 'local-properties']:
         child = sub.add_parser(command)
         if command == 'local-properties':
             child.add_argument('--input', required=True)
             child.add_argument('--output', required=True)
         elif command == 'metadata': child.add_argument('--suffix', required=True)
         elif command == 'lint-state': child.add_argument('path')
-        elif command == 'upload-ipa': child.add_argument('path')
     args = parser.parse_args()
     if args.command in ('validate', 'resolve'):
         payload = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['client_payload']
@@ -240,7 +195,6 @@ def main():
     elif args.command == 'metadata': output(metadata(args.suffix))
     elif args.command == 'lint-state': output(lint_state(args.path))
     elif args.command == 'push-fix': push_fix(os.environ['HEAD_BRANCH'], os.environ['SOURCE_SHA'])
-    elif args.command == 'upload-ipa': upload_ipa(args.path)
 
 
 if __name__ == '__main__':

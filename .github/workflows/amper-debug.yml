@@ -702,10 +702,10 @@ jobs:
   # takes the IPA ios-build parked. `needs` withholds the upload until android (the unit tests) succeeds. A skipped or
   # failed upload keeps the draft, so "Re-run failed jobs" can retry; the PR's next run replaces it.
   ios-publish:
-    # Xcode 27 lives only on GitHub's xcode-27 image (macOS 27, preview); Apple requires the iOS 27 SDK from April 2027.
-    runs-on: xcode-27
+    # Uploading needs no Mac: the App Store Connect API takes the signed IPA over HTTPS.
+    runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     needs:
@@ -744,10 +744,12 @@ jobs:
           owner: ${{ needs.prepare.outputs.owner }}
           repositories: ${{ needs.prepare.outputs.name }}
         id: app-token
-      - name: Pin Xcode 27.1
-        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90  # v1.7.0
+      - name: Set up Python
+        uses: actions/setup-python@v7
         with:
-          xcode-version: '27.1'
+          python-version: '3.13'
+      - name: Install App Store JWT support
+        run: pip install --quiet 'pyjwt[crypto]==2.15.1'
       # By ID, re-checked as a draft under this PR's parking tag, exactly one IPA, matching ios-build's SHA-256.
       - name: Download and verify the parked staging IPA
         run: |-
@@ -757,9 +759,9 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PARK_SHA256: ${{ needs['ios-build'].outputs.park_sha256 }}
-      - name: Upload package to TestFlight without processing poll
+      - name: Upload package to TestFlight
         run: |-
-          python3 control/scripts/kmp/control.py upload-ipa "$IPA_PATH"
+          python3 control/scripts/ios/upload_ipa.py "$IPA_PATH"
           echo 'uploaded=true' >> "$GITHUB_OUTPUT"
         id: upload
         env:

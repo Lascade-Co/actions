@@ -48,7 +48,7 @@ A workflow in this repo that does the work, invoked by `repository_dispatch` fro
 **What to Test notes**:
 The TestFlight text testers see first for a build: the `whatsNew` of its `en-US` beta build
 localization. The central KMP debug CI writes the PR (or head commit) there after upload;
-`altool` cannot.
+the upload API cannot.
 _Avoid_: release notes, What's New — those are the App Store version's `whatsNew`.
 
 ## Relationships — iOS Builds
