@@ -390,8 +390,7 @@ def main(argv=None):
     elif publisher.find_build(app, version, number):
         print(f'Reusing existing build {version} ({number}); skipping IPA upload', flush=True)
     else:
-        subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / 'kmp/control.py'),
-                        'upload-ipa', args.ipa], check=True)
+        subprocess.run([sys.executable, str(Path(__file__).resolve().with_name('upload_ipa.py')), args.ipa], check=True)
     build = publisher.wait_build(app, version, number, args.processing_timeout)
     identifier = publisher.publish(app, version, build, whats_new, submit=args.submit)
     if publisher.outcome == 'prepared':

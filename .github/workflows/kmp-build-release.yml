@@ -293,10 +293,10 @@ jobs:
         if-no-files-found: ignore
     if: ${{ needs.prepare.outputs.skip != 'true' }}
   ios-build:
-    # Free 7-GB arm64 image with Xcode 26.6, as the Staging ios-build in kmp-build-debug.yml. The source
-    # scripts/ci/ios_release.py links with Kotlin/Native release caches and the same 3-GiB Native heap;
+    # Free 7-GB arm64 image (macos-latest is macOS 26) with Xcode 26.6, as the Staging ios-build in
+    # kmp-build-debug.yml. The source scripts/ci/ios_release.py links with Kotlin/Native release caches and the same 3-GiB Native heap;
     # paid macos-26-xlarge is not allowed (user, 2026-11-06).
-    runs-on: macos-26
+    runs-on: macos-latest
     environment: production
     timeout-minutes: 90
     defaults:

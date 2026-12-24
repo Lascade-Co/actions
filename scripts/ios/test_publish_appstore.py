@@ -651,19 +651,19 @@ class IdentityTests(unittest.TestCase):
             self.run_main(client, text='\U0001F680')
         self.assertEqual(client.calls, [])
 
-    def test_existing_build_skips_altool_on_retry(self):
+    def test_existing_build_skips_upload_on_retry(self):
         out = io.StringIO()
         result, calls = self.run_main(FakeClient(), stdout=out)
         self.assertEqual(result, 0)
         self.assertEqual(calls, [])
         self.assertIn('Reusing existing build 5.0.9 (509); skipping IPA upload', out.getvalue())
 
-    def test_absent_build_uploads_with_existing_control_command_before_processing(self):
+    def test_absent_build_uploads_with_shared_uploader_before_processing(self):
         client = FakeClient()
         build = client.builds.pop()
         def upload(command, check):
-            self.assertEqual(command[-2:], ['upload-ipa', 'release.ipa'])
-            self.assertTrue(command[1].endswith('scripts/kmp/control.py'))
+            self.assertEqual(command[2:], ['release.ipa'])
+            self.assertTrue(command[1].endswith('scripts/ios/upload_ipa.py'))
             self.assertTrue(check)
             client.builds.append(build)
         result, calls = self.run_main(client, upload=upload)

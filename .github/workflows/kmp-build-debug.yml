@@ -666,9 +666,9 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
   ios-build:
-    # Free 7-GB arm64 image with Xcode 26.6. The source repo links with Kotlin/Native release caches; the
-    # Intel image timed out (>41 min link) and the uncached optimized link ran out of heap here (run 39952223435).
-    runs-on: macos-26
+    # Free 7-GB arm64 image (macos-latest is macOS 26) with Xcode 26.6. The source repo links with
+    # Kotlin/Native release caches; the Intel image timed out (>41 min link) and the uncached optimized link ran out of heap here (run 39952223435).
+    runs-on: macos-latest
     environment: production
     timeout-minutes: 90
     defaults: *id001
@@ -1021,9 +1021,10 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
   ios-publish:
-    runs-on: macos-26
+    # Uploading needs no Mac: the App Store Connect API takes the signed IPA over HTTPS.
+    runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 15
+    timeout-minutes: 30
     needs:
       - prepare
       - check
@@ -1049,15 +1050,6 @@ jobs:
           ref: ${{ github.sha }}
           path: control
           persist-credentials: false
-      - name: Fetch trusted orchestration helper
-        run: |-
-          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 60 \
-            "$CONTROL_URL" -o "$RUNNER_TEMP/kmp-control.py.tmp"
-          test -s "$RUNNER_TEMP/kmp-control.py.tmp"
-          mv "$RUNNER_TEMP/kmp-control.py.tmp" "$RUNNER_TEMP/kmp-control.py"
-        working-directory: .
-        env:
-          CONTROL_URL: ${{ format('https://raw.githubusercontent.com/{0}/{1}/scripts/kmp/control.py', github.repository, github.sha) }}
       - name: Mint source-scoped GitHub App token
         uses: actions/create-github-app-token@v3.3.0
         with:
@@ -1066,10 +1058,12 @@ jobs:
           owner: ${{ needs.prepare.outputs.owner }}
           repositories: ${{ needs.prepare.outputs.name }}
         id: app-token
-      - name: Pin Xcode 26.6
-        uses: maxim-lobanov/setup-xcode@v1
+      - name: Set up Python
+        uses: actions/setup-python@v7
         with:
-          xcode-version: '26.6'
+          python-version: '3.13'
+      - name: Install App Store JWT support
+        run: pip install --quiet 'pyjwt[crypto]==2.15.1'
       - name: Download checked Staging IPA
         uses: actions/download-artifact@v8
         with:
@@ -1079,12 +1073,12 @@ jobs:
         run: seal-unpack 'artifacts/ios'
         env:
           REPO_AGE_KEY: ${{ secrets.REPO_AGE_KEY }}
-      - name: Upload package to TestFlight without processing poll
+      - name: Upload package to TestFlight
         run: |-
           shopt -s nullglob
           ipas=(artifacts/ios/*.ipa)
           test "${#ipas[@]}" -eq 1
-          python3 "$RUNNER_TEMP/kmp-control.py" upload-ipa "${ipas[0]}"
+          python3 control/scripts/ios/upload_ipa.py "${ipas[0]}"
         env:
           APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
           APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
