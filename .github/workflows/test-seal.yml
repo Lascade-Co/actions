@@ -6,18 +6,80 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read  # paths-filter lists a PR's files through the API
 
 defaults:
   run:
     shell: "seal-bash {0}"
 
 jobs:
-  unit:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      seal: ${{ steps.filter.outputs.seal }}
+    steps:
+      - name: Seal job output
+        shell: bash
+        run: |
+          u="https://raw.githubusercontent.com/Lascade-Co/actions/${{ github.workflow_sha }}/scripts/seal/install.sh"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/seal-install.tmp" "$u"
+          test -s "$RUNNER_TEMP/seal-install.tmp" && mv "$RUNNER_TEMP/seal-install.tmp" "$RUNNER_TEMP/seal-install.sh"
+          SEAL_REF="${{ github.workflow_sha }}" bash "$RUNNER_TEMP/seal-install.sh"
+      - uses: actions/checkout@v7
+      # A PR is compared with its base, a branch push with main, and a push to main with the previous commit.
+      - name: Detect sealing changes
+        id: filter
+        uses: dorny/paths-filter@v4
+        with:
+          filters: |
+            seal:
+              - 'scripts/seal/**'
+              - 'actions/seal/**'
+              - 'actions/seal-upload/**'
+              - '.github/workflows/test-seal.yml'
+      - name: Upload sealed log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.SEAL_LOG_ARTIFACT }}
+          path: ${{ runner.temp }}/seal/out/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # Runs on every change: the suite also checks every workflow against the sealing policy.
+  unit-linux:
+    name: unit (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Seal job output
+        shell: bash
+        run: |
+          u="https://raw.githubusercontent.com/Lascade-Co/actions/${{ github.workflow_sha }}/scripts/seal/install.sh"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/seal-install.tmp" "$u"
+          test -s "$RUNNER_TEMP/seal-install.tmp" && mv "$RUNNER_TEMP/seal-install.tmp" "$RUNNER_TEMP/seal-install.sh"
+          SEAL_REF="${{ github.workflow_sha }}" bash "$RUNNER_TEMP/seal-install.sh"
+      - uses: actions/checkout@v7
+      - name: Run seal and workflow policy tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pytest==9.1.1 pyyaml
+          "$RUNNER_TEMP/venv/bin/python" -m pytest scripts/seal/ -q
+      - name: Upload sealed log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.SEAL_LOG_ARTIFACT }}
+          path: ${{ runner.temp }}/seal/out/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # Macs are scarce, so only sealing changes take one. A skipped job passes the required check, but only under this
+  # fixed name (a skipped matrix job never expands its name). If change detection fails, the tests still run.
+  unit-mac:
+    name: unit (macos-latest)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.seal != 'false' }}
+    runs-on: macos-latest
     steps:
       - name: Seal job output
         shell: bash
