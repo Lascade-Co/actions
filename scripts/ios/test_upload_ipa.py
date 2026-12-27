@@ -118,7 +118,7 @@ class RunnerContractTests(unittest.TestCase):
             runner = str(job.get('runs-on'))
             with self.subTest(job=name):
                 self.assertNotRegex(runner, r'macos-\d')
-                if runner == 'xcode-27':
+                if 'xcode-27' in runner:
                     self.assertIn("27.1", yaml.safe_dump(job['steps']))
 
 
