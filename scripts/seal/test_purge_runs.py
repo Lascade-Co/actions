@@ -16,7 +16,8 @@ API = "https://api.github.com/repos/o/r/actions"
 def zb(content=b"x"):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("log.txt", content)
+        # ZipInfo's fixed 1980 date: writestr("log.txt") stamps the current time, so equal content could differ.
+        z.writestr(zipfile.ZipInfo("log.txt"), content)
     return buf.getvalue()
 
 
