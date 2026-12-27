@@ -377,7 +377,8 @@ jobs:
   ios-build:
     # Free 7-GB arm64 image. ADR 0004: K/N's fixed 3 GB heap needs compact object headers here; expect 25-35 min cold.
     # Xcode 27 lives only on GitHub's xcode-27 image (macOS 27, preview); Apple requires the iOS 27 SDK from April 2027.
-    runs-on: xcode-27
+    # Only youme may use our own Mac, while the repo variable AMPER_IOS_RUNNER is amper-ios (docs/amper-ci.md).
+    runs-on: ${{ needs.prepare.outputs.repo == 'Lascade-Co/youme' && vars.AMPER_IOS_RUNNER || 'xcode-27' }}
     environment: production
     timeout-minutes: 90
     # Runs PR code (./kotlin and Xcode's Build Kotlin phase): packages: read restores amper-release's bundles, and no
