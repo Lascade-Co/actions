@@ -11,7 +11,7 @@ permissions:
   actions: read
   checks: read
 concurrency:
-  group: kmp-release
+  group: ${{ format('kmp-release-{0}', github.event.client_payload.repo) }}
   cancel-in-progress: false
 defaults:
   run:
@@ -34,6 +34,8 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       kotlin_version: ${{ steps.metadata.outputs.kotlin_version }}
       angle_revision: ${{ steps.metadata.outputs.angle_revision }}
+      native_symbols: ${{ steps.source.outputs.native_symbols }}
+      ios_prod_profiles: ${{ steps.source.outputs.ios_prod_profiles }}
     steps:
     - name: Seal job output
       shell: bash
@@ -449,6 +451,8 @@ jobs:
         paths: source/shared/build/angle
         token: ${{ github.token }}
       id: angle-cache
+      # Apps without ANGLE (no angleRevision in shared/build.gradle.kts) have no bundle to restore.
+      if: ${{ needs.prepare.outputs.angle_revision != '' }}
     - name: Resolve pinned Swift packages
       run: python3 scripts/ci/ios_release.py --resolve-only
       env:
@@ -470,11 +474,8 @@ jobs:
     - name: Install temporary Apple distribution signing
       uses: ./control/actions/apple-signing
       with:
-        profiles: |-
-          IOS_PROD_PROFILE_APP_BASE64
-          IOS_PROD_PROFILE_SHARE_BASE64
-          IOS_PROD_PROFILE_NSE_BASE64
-          IOS_PROD_PROFILE_WIDGET_BASE64
+        # The app's targets from config/apps.json ios_profiles.
+        profiles: ${{ needs.prepare.outputs.ios_prod_profiles }}
         certificate-env: IOS_CERTIFICATE_BASE64
         certificate-password-env: IOS_CERTIFICATE_PASSWORD
     - name: Archive production Release with Kotlin/Native release caches
@@ -527,7 +528,7 @@ jobs:
         paths: source/shared/build/angle
         token: ${{ github.token }}
       continue-on-error: true
-      if: ${{ !cancelled() && steps.build.outcome != 'skipped' && steps.angle-cache.outputs.hit != 'true' }}
+      if: ${{ !cancelled() && steps.build.outcome != 'skipped' && needs.prepare.outputs.angle_revision != '' && steps.angle-cache.outputs.hit != 'true' }}
     - name: Publish gradle OCI bundle
       uses: ./control/actions/gh-bundle-cache
       with:
@@ -659,14 +660,16 @@ jobs:
       working-directory: .
       env:
         REPO_AGE_KEY: ${{ secrets.REPO_AGE_KEY }}
-    - name: Validate all six assets and notes before changing main or tags
-      run: python3 ../control/scripts/kmp/release.py verify-assets --assets ../release-assets --notes ../release-notes/releasenotes.txt
+    - name: Validate every release asset and the notes before changing main or tags
+      run: python3 ../control/scripts/kmp/release.py verify-assets --repo "$SOURCE_REPO" --assets ../release-assets --notes ../release-notes/releasenotes.txt
+      env:
+        SOURCE_REPO: ${{ needs.prepare.outputs.repo }}
     - name: Atomically commit bump and tag with a main source-SHA lease
       id: push
       run: python3 ../control/scripts/kmp/release.py push-version
       env:
         GH_TOKEN: ${{ steps.app-token.outputs.token }}
-    - name: Publish GitHub release only after all six assets have uploaded
+    - name: Publish GitHub release only after every asset has uploaded
       run: python3 ../control/scripts/kmp/release.py publish --repo "$SOURCE_REPO" --tag "$RELEASE_TAG" --assets ../release-assets --notes
         ../release-notes/releasenotes.txt
       env:

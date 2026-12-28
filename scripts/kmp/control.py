@@ -143,11 +143,25 @@ def metadata(suffix):
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('Invalid marketing version')
     kotlin = re.search(r'^kotlin\s*=\s*"([0-9A-Za-z.+-]+)"', Path('gradle/libs.versions.toml').read_text(), re.M)
-    angle = re.search(r'val angleRevision = "([0-9a-f]{40})"', Path('shared/build.gradle.kts').read_text())
-    if not kotlin or not angle:
-        raise ValueError('Missing source-owned Kotlin version or ANGLE revision')
+    if not kotlin:
+        raise ValueError('Missing source-owned Kotlin version')
     return {'version': version, 'build_number': code + '.' + suffix,
-            'kotlin_version': kotlin[1], 'angle_revision': angle[1]}
+            'kotlin_version': kotlin[1], 'angle_revision': angle_revision()}
+
+
+def angle_revision():
+    """The pinned ANGLE commit, or '' for an app that does not build ANGLE (the workflows skip its cache).
+
+    An app that declares `angleRevision` in shared/build.gradle.kts must pin a full commit: a malformed
+    pin fails rather than silently dropping the cache key."""
+    path = Path('shared/build.gradle.kts')
+    text = path.read_text() if path.is_file() else ''
+    if 'angleRevision' not in text:
+        return ''
+    angle = re.search(r'val angleRevision = "([0-9a-f]{40})"', text)
+    if not angle:
+        raise ValueError('Malformed source-owned ANGLE revision')
+    return angle[1]
 
 
 def push_fix(branch, sha):

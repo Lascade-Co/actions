@@ -35,6 +35,7 @@ jobs:
       build_number: ${{ steps.version.outputs.build_number }}
       kotlin_version: ${{ steps.version.outputs.kotlin_version }}
       angle_revision: ${{ steps.version.outputs.angle_revision }}
+      ios_staging_profiles: ${{ steps.app.outputs.ios_staging_profiles }}
     steps:
       - name: Seal job output
         shell: bash
@@ -62,6 +63,15 @@ jobs:
       - name: Validate dispatch scope before minting credentials
         run: python3 "$RUNNER_TEMP/kmp-control.py" validate
         id: payload
+      # Runs before any token: only repos in config/apps.json may build.
+      # The jobs read this Infisical project's secrets, so the payload's project_slug must be the registered one.
+      - name: Check app registry
+        run: |-
+          python3 control/scripts/kmp/apps.py --repo "$SOURCE_REPO" --project-slug "$PROJECT_SLUG" --output "$GITHUB_OUTPUT"
+        id: app
+        env:
+          SOURCE_REPO: ${{ steps.payload.outputs.repo }}
+          PROJECT_SLUG: ${{ steps.payload.outputs.project_slug }}
       - name: Mint source-scoped GitHub App token
         uses: actions/create-github-app-token@v3.3.0
         with:
@@ -819,6 +829,8 @@ jobs:
           paths: source/shared/build/angle
           token: ${{ github.token }}
         id: angle-cache
+        # Apps without ANGLE (no angleRevision in shared/build.gradle.kts) have no bundle to restore.
+        if: ${{ needs.prepare.outputs.angle_revision != '' }}
       - name: Resolve pinned Swift packages
         run: bash scripts/ci/ios-testflight.sh --build-suffix "$BUILD_SUFFIX" --resolve-only
         env:
@@ -844,11 +856,8 @@ jobs:
       - name: Install temporary Apple distribution signing
         uses: ./control/actions/apple-signing
         with:
-          profiles: |-
-            IOS_STAGING_PROFILE_APP_BASE64
-            IOS_STAGING_PROFILE_SHARE_BASE64
-            IOS_STAGING_PROFILE_NSE_BASE64
-            IOS_STAGING_PROFILE_WIDGET_BASE64
+          # The app's targets from config/apps.json ios_profiles.
+          profiles: ${{ needs.prepare.outputs.ios_staging_profiles }}
       - name: Archive and export optimized Staging IPA
         run: bash scripts/ci/ios-testflight.sh --build-suffix "$BUILD_SUFFIX" --skip-resolve
         env:
@@ -901,7 +910,7 @@ jobs:
           paths: source/shared/build/angle
           token: ${{ github.token }}
         continue-on-error: true
-        if: ${{ !cancelled() && steps.build.outcome != 'skipped' && steps.angle-cache.outputs.hit != 'true' }}
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' && needs.prepare.outputs.angle_revision != '' && steps.angle-cache.outputs.hit != 'true' }}
       - name: Publish gradle OCI bundle
         uses: ./control/actions/gh-bundle-cache
         with:

@@ -1,0 +1,42 @@
+# Copy into a KMP app repository registered in config/apps.json with "kmp_release": true.
+# Replace YOUR_INFISICAL_PROJECT with that entry's project_slug (the production Infisical project).
+name: Request central KMP release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kmp-release-trigger-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  dispatch:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      # No source checkout or private inputs in this trigger.
+      - name: Pin main and skip the release bot bump
+        id: source
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const ref = context.eventName === 'push' ? context.sha : 'main';
+            const {data: commit} = await github.rest.repos.getCommit({...context.repo, ref});
+            const subject = commit.commit.message.split('\n', 1)[0];
+            const bump = /^chore\(release\): v\d+\.\d+\.\d+ \(\d+\) \[skip ci\]$/.test(subject);
+            const bot = commit.author?.type === 'Bot' || commit.commit.author?.name === 'github-actions[bot]';
+            core.setOutput('skip', String(bump && bot));
+            core.setOutput('sha', commit.sha);
+      - name: Dispatch production Android and iOS builds
+        if: steps.source.outputs.skip != 'true'
+        uses: peter-evans/repository-dispatch@v4.0.1
+        with:
+          token: ${{ secrets.CENTRAL_DISPATCH_TOKEN }}
+          repository: Lascade-Co/actions
+          event-type: kmp-release
+          client-payload: >-
+            {"repo":${{ toJSON(github.repository) }},
+             "branch":"main",
+             "sha":${{ toJSON(steps.source.outputs.sha) }},
+             "project_slug":"YOUR_INFISICAL_PROJECT"}
