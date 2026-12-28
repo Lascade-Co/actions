@@ -2,7 +2,7 @@
 // and records a hash of each file the deploy job may use.
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { basename, join, posix, resolve, sep } from 'node:path';
+import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { assert } from '../vinext/config.mjs';
 import { run } from '../vinext/build.mjs';
 import { entryName, settingsFor } from './contract.mjs';
@@ -47,6 +47,32 @@ function hashesInRepo(root, names) {
   return found;
 }
 
+// Modules a Wrangler plugin writes itself. Their names are not paths.
+const madeUp = [/^node-built-in-modules:/, /^required-unenv-alias:/, /^wrangler-config:config:/, /^<data:/];
+// nodejs_compat globals: a name inside Wrangler's own folder with no file there.
+const injected = /\/node_modules\/wrangler\/_virtual_unenv_global_polyfill-[@\w.-]+$/;
+
+// Where a path really leads, as far as it exists, must be in the repo.
+function insideRepo(root, path) {
+  let existing = path;
+  while (!existsSync(existing)) existing = dirname(existing);
+  const real = realpathSync(existing);
+  return path.startsWith(`${root}${sep}`) && (real === root || real.startsWith(`${root}${sep}`));
+}
+
+function fromRepo(root, input) {
+  // Left out of the bundle by a package's "browser" field: nothing is read, and
+  // the name need not be a file.
+  if (input.startsWith('(disabled):')) return insideRepo(root, resolve(root, input.slice('(disabled):'.length)));
+  const path = resolve(root, input);
+  if (existsSync(path)) return insideRepo(root, path);
+  if (madeUp.some(form => form.test(input))) return true;
+  if (injected.test(path)) return insideRepo(root, path);
+  // An import's ?query or #fragment stays in the name.
+  const file = resolve(root, input.replace(/[?#].*$/s, ''));
+  return existsSync(file) && insideRepo(root, file);
+}
+
 // A dry run bundles whatever an import, a tsconfig path or a link leads to,
 // anywhere on the runner. Everything it used must come from the repo. This stops
 // mistakes: repo code that means to can still copy a file in first.
@@ -54,10 +80,7 @@ function checkSources(appRoot, out, metafile) {
   const root = realpathSync(appRoot);
   const { inputs, outputs } = JSON.parse(readFileSync(metafile, 'utf8'));
   for (const input of Object.keys(inputs)) {
-    const path = resolve(root, input);
-    // Names such as `wrangler:...` are made up by the bundler and are no file.
-    if (!existsSync(path) && /^[a-z][a-z0-9-]+:/.test(input)) continue;
-    assert(existsSync(path) && realpathSync(path).startsWith(`${root}${sep}`), `The build would bundle a file from outside the repo: ${input}`);
+    assert(fromRepo(root, input), `The build lists an input that is not a file of the repo: ${input}. Either it would bundle something from outside the repo, or it is a kind of bundler module this runner does not know`);
   }
   // Text, data and wasm imports are copied beside the entry as `<sha1>-<name>`
   // and are not listed, so the bytes are looked for in the repo.

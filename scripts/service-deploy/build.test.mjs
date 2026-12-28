@@ -93,14 +93,14 @@ test('a bundled file that is not in the repo is refused', t => {
     box.write('outside/secret.ts', 'x');
     box.write('app/src/worker.ts', 'x');
     symlinkSync(box.path('outside/secret.ts'), box.path('app/src/linked.ts'));
-    assert.throws(() => run(bundling({ inputs: ['src/worker.ts', input] })), /outside the repo/, input);
+    assert.throws(() => run(bundling({ inputs: ['src/worker.ts', input] })), /not a file of the repo/, input);
   }
   // Inside the repo, through a package manager's link, or made up by the bundler.
   const { box, run } = setup(t);
   box.write('app/src/worker.ts', 'x');
   box.write('app/node_modules/.pnpm/dep/index.js', 'x');
   symlinkSync(box.path('app/node_modules/.pnpm/dep'), box.path('app/node_modules/dep'));
-  run(bundling({ inputs: ['src/worker.ts', 'node_modules/dep/index.js', 'wrangler:modules-watch'] }));
+  run(bundling({ inputs: ['src/worker.ts', 'node_modules/dep/index.js'] }));
 });
 
 test('an extra module must have the bytes of a file in the repo', t => {
@@ -123,4 +123,56 @@ test('an extra module must have the bytes of a file in the repo', t => {
 test('an output the metafile does not explain is refused', t => {
   const { run } = setup(t);
   assert.throws(() => run(bundling({ modules: { 'stray.js': 'x' } })), /stray\.js/);
+});
+
+// The forms esbuild and Wrangler's plugins put in a metafile for things that are
+// not files. Seen with Wrangler 4.176.0.
+const wranglerDir = 'node_modules/.pnpm/wrangler@4.176.0/node_modules/wrangler';
+
+test('entries that are not files are accepted in the forms Wrangler writes', t => {
+  const { box, run } = setup(t);
+  box.write('app/src/worker.ts', 'x');
+  box.write('app/src/q.js', 'x');
+  box.write('app/node_modules/pkg/lib/node.js', 'x');
+  box.write(`app/${wranglerDir}/package.json`, '{}');
+  run(bundling({ inputs: [
+    // "browser": { "./lib/node.js": false }, imported with and without the extension
+    '(disabled):node_modules/pkg/lib/node.js',
+    '(disabled):node_modules/pkg/lib/node',
+    // "browser": { "some-package": false } where the package is not installed
+    '(disabled):some-package',
+    // require() of a Node module under nodejs_compat
+    'node-built-in-modules:events',
+    'node-built-in-modules:node:util',
+    'required-unenv-alias:debug',
+    // nodejs_compat globals on older compatibility dates
+    `${wranglerDir}/_virtual_unenv_global_polyfill-@cloudflare-unenv-preset-node-console`,
+    'wrangler-config:config:middleware/example',
+    '<data:text/javascript,export default 1>',
+    // esbuild keeps an import's ?query or #fragment in the name
+    'src/q.js?raw',
+    'src/q.js#part',
+  ] }));
+});
+
+test('a disabled or suffixed path outside the repo is still refused', t => {
+  for (const input of [
+    '(disabled):../outside/secret.js', '(disabled):../outside/missing', '(disabled):/etc/hosts', '(disabled):src/out/secret.js',
+    '(disabled):src/out/missing', '../outside/secret.js?raw', '(disabled):../x/node_modules/wrangler/_virtual_unenv_global_polyfill-x',
+    '../x/node_modules/wrangler/_virtual_unenv_global_polyfill-x',
+  ]) {
+    const { box, run } = setup(t);
+    box.write('outside/secret.js', 'x');
+    box.write('app/src/worker.ts', 'x');
+    symlinkSync(box.path('outside'), box.path('app/src/out'));
+    assert.throws(() => run(bundling({ inputs: [input] })), error => error.message.includes(input), input);
+  }
+});
+
+test('an unknown kind of entry is refused by name', t => {
+  for (const input of ['wrangler:something', 'some-plugin:thing', 'wrangler-modules-watch:x', '<define:X>', 'src/gone.ts', 'src/gone.ts?raw']) {
+    const { box, run } = setup(t);
+    box.write('app/src/worker.ts', 'x');
+    assert.throws(() => run(bundling({ inputs: [input] })), error => error.message.includes(input), input);
+  }
 });
