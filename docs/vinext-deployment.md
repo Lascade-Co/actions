@@ -254,3 +254,37 @@ and deployment state. For native Previews it checks Wrangler's deployment ID,
 Preview URL, and an unchanged active production deployment. It does not report
 application health. Domain changes
 and authenticated UI checks are separate rollout steps.
+
+## Pull request checks
+
+`.github/workflows/web-checks.yml` is a reusable workflow for a web repo's pull
+requests. It checks out the repo with its full history, installs with a frozen
+lockfile (pnpm version from `packageManager`, Node 24), and runs three scripts
+that the repo's `package.json` must define:
+
+- `check:base`: the shared base code is unmodified.
+- `build:vinext`: the site builds.
+- `check:site`: a crawl of the built site passes.
+
+The run has one job with a 15-minute limit. A newer run for the same pull request
+cancels the older one. A repo, here `example-app`, calls it from its own
+`.github/workflows/checks.yml`:
+
+```yaml
+name: Checks
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  checks:
+    uses: Lascade-Co/actions/.github/workflows/web-checks.yml@main
+```
+
+It does not:
+
+- deploy or create a Preview, or run `check:deploy`;
+- receive secrets or read Infisical, so the three scripts must work without them;
+- fetch submodules, so the three scripts must not need their content;
+- seal its output. Logs stay in the calling repo, so only private repos should
+  call it.
