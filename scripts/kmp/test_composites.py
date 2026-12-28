@@ -267,7 +267,7 @@ class TelegramTests(unittest.TestCase):
             telegram_notify.send('private-token', '-123', '<literal> & [text]', opener)
 
     FIELDS = {'repo': 'Lascade-Co/app', 'branch': 'feat/<x>', 'title': 'Fix & ship', 'pr_url': 'https://github.com/Lascade-Co/app/pull/7',
-              'link': 'https://github.com/Lascade-Co/app/releases/tag/debug-pr-7', 'build_number': '410.12',
+              'link': 'https://github.com/Lascade-Co/app/releases/download/debug-pr-7/app-debug.apk', 'build_number': '410.12',
               'results': 'Check: success · Build: failure · Publish: skipped', 'run_url': 'https://ci.lascade.com/?repo=actions&run=9&attempt=2'}
 
     def test_success_links_the_artifact_and_never_the_workflow_run(self):
@@ -275,7 +275,7 @@ class TelegramTests(unittest.TestCase):
         self.assertIn('✅ <b>Android debug APK ready</b>', android)
         self.assertIn('<code>feat/&lt;x&gt;</code>', android)
         self.assertIn('>Fix &amp; ship</a>', android)
-        self.assertIn('href="https://github.com/Lascade-Co/app/releases/tag/debug-pr-7"', android)
+        self.assertIn('href="https://github.com/Lascade-Co/app/releases/download/debug-pr-7/app-debug.apk"', android)
         self.assertNotIn('ci.lascade.com', android)
         testflight = telegram_notify.compose('testflight', 'success', self.FIELDS)
         self.assertIn('<b>TestFlight 410.12 ready</b>', testflight)

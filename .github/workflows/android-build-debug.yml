@@ -376,7 +376,7 @@ jobs:
             ✅ *Debug APK Ready*
 
             PR: ${{ github.event.client_payload.title || 'Debug APK' }}
-            [Download APK](${{ steps.create_release.outputs.url }})
+            [Download APK](${{ steps.create_release.outputs.assets && fromJSON(steps.create_release.outputs.assets)[0].browser_download_url || steps.create_release.outputs.url }})
 
           # ---------- Failure comment ----------
       - name: Comment on PR if pipeline failed
