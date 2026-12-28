@@ -154,9 +154,33 @@ test('D1 migrations are not applied, so migrations_dir is refused', () => {
 
 test('paths stay inside the repo', () => {
   for (const directory of ['../public', '/public', '.', './', 'a/../..', '']) {
-    refused(w => { w.assets = { directory }; }, /assets\.directory/);
+    refused(w => { w.assets = { directory, run_worker_first: true }; }, /assets\.directory/);
   }
   refused(w => { w.main = '../worker.ts'; }, /main/);
+});
+
+test('assets must go through the Worker, or they would skip its sign-in', () => {
+  for (const run_worker_first of [undefined, false, 'true', ['/api/*'], 1]) {
+    refused(w => { w.assets = { directory: 'public', run_worker_first }; }, /skip the sign-in.*run_worker_first.*true/s);
+  }
+});
+
+test('the assets folder is a subfolder that holds no source', () => {
+  const assets = directory => w => { w.assets = { directory, run_worker_first: true }; };
+  for (const directory of ['src', './src/', '.git', 'node_modules', 'node_modules/x/dist', 'web/.cache', '.', '']) {
+    refused(assets(directory), /assets\.directory/);
+  }
+  // Wherever main lives, its folder and any folder above it are source.
+  for (const directory of ['app', 'app/worker']) {
+    refused(w => { w.main = 'app/worker/index.ts'; assets(directory)(w); }, /assets\.directory/);
+  }
+  // Another Worker's source is as private as this one's.
+  refused(w => { w.env.one.main = 'jobs/one.ts'; w.env.two.assets = { directory: 'jobs', run_worker_first: true }; }, /assets\.directory/, several);
+  for (const directory of ['public', 'app/public', 'src/static']) {
+    const wrangler = single();
+    assets(directory)(wrangler);
+    make(wrangler);
+  }
 });
 
 test('the entry follows main', () => {
@@ -166,7 +190,7 @@ test('the entry follows main', () => {
 
 test('the upload config is written from scratch for one deployment', () => {
   const wrangler = several();
-  wrangler.env.one.assets = { directory: './public', binding: 'ASSETS' };
+  wrangler.env.one.assets = { directory: './public', binding: 'ASSETS', run_worker_first: true };
   wrangler.env.one.secrets = { required: ['EXAMPLE'] };
   const [one, two] = make(wrangler).deployments;
   assert.deepEqual(uploadConfig(wrangler, one), {
@@ -175,7 +199,7 @@ test('the upload config is written from scratch for one deployment', () => {
     workers_dev: false, preview_urls: false, observability: { enabled: true },
     kv_namespaces: [{ binding: 'CACHE', id: '1'.repeat(32) }],
     secrets: { required: ['EXAMPLE'] },
-    assets: { directory: 'assets', binding: 'ASSETS' },
+    assets: { directory: 'assets', binding: 'ASSETS', run_worker_first: true },
   });
   const upload = uploadConfig(wrangler, two);
   assert.deepEqual(upload.triggers, { crons: ['*/5 * * * *'] });

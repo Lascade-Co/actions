@@ -161,12 +161,27 @@ function validateSettings(settings, where) {
     assert(plain(settings[key]), `${where}${key} must be an object`);
     for (const inner of Object.keys(settings[key])) assert(allowed.includes(inner), `Unsupported key in wrangler.jsonc: ${where}${key}.${inner}`);
   }
-  if (settings.assets) insideRepo(settings.assets.directory, `${where}assets.directory`);
+  if (settings.assets) {
+    // Without this, a request for a file never reaches the Worker's sign-in.
+    assert(settings.assets.run_worker_first === true,
+      `${where}assets: Cloudflare serves these files before the Worker runs, so they would skip the sign-in. Set ${where}assets.run_worker_first to true and hand them out from the Worker`);
+    insideRepo(settings.assets.directory, `${where}assets.directory`);
+  }
   if (settings.triggers) assert(Array.isArray(settings.triggers.crons) && settings.triggers.crons.every(cron => typeof cron === 'string' && cron), `${where}triggers.crons must be a list of schedules`);
   checkVarNames(settings.vars, '', where);
   checkBindings(settings, where);
   checkMigrations(settings.migrations, where);
   assert(!(settings.d1_databases ?? []).some(database => database.migrations_dir !== undefined), `${where}d1_databases declares migrations_dir: D1 migrations are not applied by this runner yet, so remove it and apply them yourself`);
+}
+
+// An assets folder is published, so it may hold no source of any Worker here,
+// no dependencies and no dot folders such as .git.
+function checkAssetsFolder(settings, mains, where) {
+  if (!settings.assets) return;
+  const directory = insideRepo(settings.assets.directory, `${where}assets.directory`);
+  const holdsSource = directory === 'src' || mains.some(main => posix.dirname(main) === directory || main.startsWith(`${directory}/`));
+  assert(!holdsSource && !directory.split('/').some(part => part.startsWith('.') || part === 'node_modules'),
+    `${where}assets.directory must be a folder of its own, such as public: publishing source, dependencies or .git would give them away`);
 }
 
 export function plan(payload, { pkg, wrangler }) {
@@ -204,6 +219,8 @@ export function plan(payload, { pkg, wrangler }) {
     return { worker: settings.name, env, crons: settings.triggers ? [...settings.triggers.crons] : null };
   });
   assert(new Set(deployments.map(d => d.worker)).size === deployments.length, 'Worker names must be distinct');
+  const mains = targets.map(env => posix.normalize(settingsFor(wrangler, env).main));
+  for (const env of targets) checkAssetsFolder(settingsFor(wrangler, env), mains, env === null ? '' : `env.${env}.`);
   return { repo: request.repo, sha: request.sha, account_id, deployments, wrangler_version, infisical_project_slug: request.project_slug };
 }
 

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { build } from './build.mjs';
 import { plan } from './contract.mjs';
 import { deploy, verify } from './deploy.mjs';
-import { fakeBundler, payload, pkg, scratch, several, sha, single } from './fixtures.test-helpers.mjs';
+import { writeMeta, fakeBundler, payload, pkg, scratch, several, sha, single } from './fixtures.test-helpers.mjs';
 
 const account = '0'.repeat(32);
 const mine = `Lascade-Co/example-service@${'c'.repeat(40)}`;
@@ -102,7 +102,7 @@ async function refusedBeforeUpload(options, pattern) {
 }
 
 test('uploads the built bundle with a generated config and nothing else', async t => {
-  const { box, run, uploads } = world(t, { wrangler: { ...single(), assets: { directory: 'public' } } });
+  const { box, run, uploads } = world(t, { wrangler: { ...single(), assets: { directory: 'public', run_worker_first: true } } });
   assert.deepEqual(await run(), { state: 'deployed' });
   const [call] = uploads;
   assert.deepEqual(call.args.slice(0, 6), ['/tools/wrangler.js', 'deploy', '--config', 'wrangler.json', '--no-bundle', '--strict']);
@@ -375,7 +375,7 @@ test('bindings the config still declares are fine, whatever a var\'s JSON type',
   const wrangler = single();
   Object.assign(wrangler, {
     vars: { MODE: 'x', LIMITS: { a: 1 } },
-    assets: { directory: 'public', binding: 'ASSETS' },
+    assets: { directory: 'public', binding: 'ASSETS', run_worker_first: true },
     kv_namespaces: [{ binding: 'KV', id: 'i' }], r2_buckets: [{ binding: 'R2', bucket_name: 'b' }],
     d1_databases: [{ binding: 'D1', database_name: 'd', database_id: 'i' }],
     services: [{ binding: 'SVC', service: 's' }], vpc_services: [{ binding: 'VPC', service_id: 'i' }],
@@ -406,6 +406,7 @@ test('a source map comment must name a listed file of the bundle', async t => {
     mkdirSync(out, { recursive: true });
     writeFileSync(join(out, 'worker.js'), `export default {};\n//# sourceMappingURL=${url}\n`);
     writeFileSync(join(out, 'worker.js.map'), '{}');
+    writeMeta(args, ['worker.js', 'worker.js.map']);
   };
   for (const url of ['../../secrets.json', '/etc/hosts', 'missing.map', 'data:application/json;base64,e30=', '../assets/index.html']) {
     await refusedBeforeUpload([t, { bundler: bundler(url) }], /source map/);
@@ -417,6 +418,7 @@ test('a module that is not the entry is checked for source map comments too', as
   const bundler = (command, args, options) => {
     fakeBundler()(command, args, options);
     writeFileSync(join(args[args.indexOf('--outdir') + 1], 'note.txt'), '//# sourceMappingURL=../../secrets.json');
+    writeMeta(args, ['worker.js', 'worker.js.map', 'note.txt']);
   };
   await refusedBeforeUpload([t, { bundler }], /source map/);
 });

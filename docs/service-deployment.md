@@ -106,8 +106,24 @@ Also refused:
   `tsconfig`. Add them to `scripts/service-deploy/contract.mjs` when a service
   needs one.
 
-`assets.directory` is a folder inside the repo, not the repo root, without
-symlinks. It travels in the sealed artifact with the bundle.
+### Assets and the sign-in
+
+Cloudflare serves an asset file before the Worker runs, so it would skip the
+service's sign-in. `assets` is therefore refused unless `run_worker_first` is
+`true` (not a list of routes), so that every request reaches the Worker, which
+checks it and then reads the file through the assets binding.
+
+`assets.directory` is published, so it must be a folder of its own, such as
+`public`: not the repo root, not `src`, no folder holding a Worker's `main`, and
+no `node_modules` or dot folder. It holds no symlinks, and travels in the sealed
+artifact with the bundle.
+
+### Files from outside the repo
+
+A dry run bundles whatever an import, a `tsconfig` path or a symlink leads to,
+anywhere on the build runner. The build job refuses a bundle that used a file
+from outside the repo, text and wasm modules included. This catches mistakes,
+not intent: the repo's code runs in that job and could copy a file in first.
 
 ## Secrets and schedules
 

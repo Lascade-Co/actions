@@ -55,5 +55,15 @@ export function fakeBundler({ map = true, seen = [] } = {}) {
     writeFileSync(join(out, entry), `export default {}; // ${env}`);
     if (map) writeFileSync(join(out, `${entry}.map`), '{}');
     writeFileSync(join(out, 'README.md'), 'generated');
+    writeMeta(args, [entry, `${entry}.map`]);
   };
+}
+
+// Wrangler's `--metafile`: the files it bundled and the files it wrote.
+export function writeMeta(args, outputs, inputs = []) {
+  if (!args.includes('--metafile')) return;
+  writeFileSync(args[args.indexOf('--metafile') + 1], JSON.stringify({
+    inputs: Object.fromEntries(inputs.map(path => [path, {}])),
+    outputs: Object.fromEntries(outputs.map(name => [`../out/${name}`, {}])),
+  }));
 }
