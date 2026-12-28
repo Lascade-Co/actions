@@ -235,6 +235,23 @@ class DebugWorkflowShape(unittest.TestCase):
         self.assertNotIn('APPSTORE_', yaml.safe_dump(self.jobs['ios-build']))
         self.assertNotIn('actions', self.jobs['ios-build']['permissions'])
 
+    def test_only_youme_can_reach_our_own_mac(self):
+        steps = {s.get('name'): s for s in self.jobs['prepare']['steps']}
+        choose = steps['Choose the iOS runner']
+        self.assertEqual(choose['if'], "${{ steps.source.outputs.repo == 'Lascade-Co/youme' }}")
+        self.assertEqual(choose['env'], {'AMPER_IOS_RUNNER': '${{ secrets.AMPER_IOS_RUNNER }}'})
+        self.assertEqual(self.jobs['prepare']['environment'], 'production')  # where Infisical syncs it
+        self.assertEqual(self.jobs['ios-build']['runs-on'],
+                         "${{ needs.prepare.outputs.repo == 'Lascade-Co/youme' && needs.prepare.outputs.own_mac == 'true'"
+                         " && 'amper-ios' || 'xcode-27' }}")
+        for value, expected in (('amper-ios', 'own_mac=true\n'), ('', ''), ('other', '')):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / 'out'
+                out.touch()
+                env = {'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': str(out), 'AMPER_IOS_RUNNER': value}
+                subprocess.run(['bash', '-euo', 'pipefail', '-c', choose['run']], env=env, check=True)
+                self.assertEqual(out.read_text(), expected)
+
     def test_testflight_consumers_read_ios_publish(self):
         self.assertIn('ios-publish', self.jobs['testflight-notes']['needs'])
         self.assertIn('ios-publish', self.jobs['notify']['needs'])
