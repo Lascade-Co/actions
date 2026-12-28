@@ -32,7 +32,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Run Node tests
-        run: node --test scripts/shared-base/*.test.mjs scripts/vinext/*.test.mjs scripts/pages/*.test.mjs
+        run: node --test scripts/shared-base/*.test.mjs scripts/vinext/*.test.mjs scripts/pages/*.test.mjs scripts/service-deploy/*.test.mjs
       - name: Upload sealed log
         if: always()
         uses: actions/upload-artifact@v7

@@ -40,6 +40,9 @@ export async function main(command, env = process.env) {
     describe(result);
     assert((await github(`/repos/${source.repo}/commits/main`)).sha === source.sha, 'The requested commit is not the head of main');
     output('wrangler_version', result.wrangler_version);
+  } else if (command === 'version') {
+    // No head check: the deploy command reports a superseded commit itself.
+    output('wrangler_version', plan(payload, await fetchSource(source, github)).wrangler_version);
   } else if (command === 'build') {
     const files = { pkg: readLocal(env.APP_ROOT, 'package.json'), wrangler: readLocal(env.APP_ROOT, 'wrangler.jsonc') };
     const result = plan(payload, files);
@@ -67,7 +70,7 @@ export async function main(command, env = process.env) {
     const description = env.DEPLOY_STATE === 'superseded' ? 'Superseded by a newer commit' : `Service deploy: ${env.STATUS_STATE}`;
     await github(`/repos/${source.repo}/statuses/${source.sha}`, { method: 'POST', body: JSON.stringify({ state: env.STATUS_STATE, context: 'service-deploy/production', target_url: env.STATUS_URL, description }) });
   } else {
-    throw new Error('Expected preflight, plan, build, secrets, deploy or status');
+    throw new Error('Expected preflight, plan, version, build, secrets, deploy or status');
   }
 }
 

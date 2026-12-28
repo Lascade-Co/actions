@@ -1,0 +1,369 @@
+name: Service Deploy
+run-name: "${{ github.event.client_payload.repo }} · Service deploy"
+
+on:
+  repository_dispatch:
+    types: [service-deploy]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: seal-bash {0}
+
+# The job that holds the Cloudflare token runs nothing from the source repo:
+# plan (check the request) -> build (the repo's code, no Cloudflare or Infisical
+# credential) -> deploy (upload the built bundle) -> report. Each job reads the
+# source files at the dispatched commit itself. All jobs use the `production`
+# environment, where this repository keeps its central secrets (seal policy).
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - name: Seal job output
+        shell: bash
+        run: |
+          u="https://raw.githubusercontent.com/Lascade-Co/actions/${{ github.workflow_sha }}/scripts/seal/install.sh"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/seal-install.tmp" "$u"
+          test -s "$RUNNER_TEMP/seal-install.tmp" && mv "$RUNNER_TEMP/seal-install.tmp" "$RUNNER_TEMP/seal-install.sh"
+          SEAL_REF="${{ github.workflow_sha }}" bash "$RUNNER_TEMP/seal-install.sh"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Download central deployment controls at the runner commit
+        env:
+          CONTROL_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p control/scripts/service-deploy control/scripts/vinext
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
+            curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
+            test -s "control/$file.tmp"
+            mv "control/$file.tmp" "control/$file"
+          done
+
+      - name: Validate dispatch before minting a source token
+        id: preflight
+        env:
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+        run: node control/scripts/service-deploy/cli.mjs preflight
+
+      - name: Mint source configuration and status token
+        id: status-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: ${{ steps.preflight.outputs.owner }}
+          repositories: ${{ steps.preflight.outputs.repo_name }}
+          permission-contents: read
+          permission-statuses: write
+
+      - name: Check the request, the commit and the source configuration
+        env:
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          GH_TOKEN: ${{ steps.status-token.outputs.token }}
+        run: node control/scripts/service-deploy/cli.mjs plan
+
+      - name: Mark source commit deployment pending
+        env:
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          GH_TOKEN: ${{ steps.status-token.outputs.token }}
+          STATUS_STATE: pending
+          STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
+        run: node control/scripts/service-deploy/cli.mjs status
+
+      - name: Upload sealed log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.SEAL_LOG_ARTIFACT }}
+          path: ${{ runner.temp }}/seal/out/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - name: Seal job output
+        shell: bash
+        run: |
+          u="https://raw.githubusercontent.com/Lascade-Co/actions/${{ github.workflow_sha }}/scripts/seal/install.sh"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/seal-install.tmp" "$u"
+          test -s "$RUNNER_TEMP/seal-install.tmp" && mv "$RUNNER_TEMP/seal-install.tmp" "$RUNNER_TEMP/seal-install.sh"
+          SEAL_REF="${{ github.workflow_sha }}" bash "$RUNNER_TEMP/seal-install.sh"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Download central deployment controls at the runner commit
+        env:
+          CONTROL_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p control/scripts/service-deploy control/scripts/vinext
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
+            curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
+            test -s "control/$file.tmp"
+            mv "control/$file.tmp" "control/$file"
+          done
+
+      - name: Validate dispatch before minting a source token
+        id: preflight
+        env:
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+        run: node control/scripts/service-deploy/cli.mjs preflight
+
+      - name: Mint read-only source checkout token
+        id: checkout-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: ${{ steps.preflight.outputs.owner }}
+          repositories: ${{ steps.preflight.outputs.repo_name }}
+          permission-contents: read
+
+      - name: Check out the requested commit
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.event.client_payload.repo }}
+          ref: ${{ github.event.client_payload.sha }}
+          token: ${{ steps.checkout-token.outputs.token }}
+          path: app
+          persist-credentials: false
+
+      - name: Set up the project's pinned pnpm version
+        uses: pnpm/action-setup@v6.0.8
+        with:
+          package_json_file: app/package.json
+          standalone: false
+          run_install: false
+          cache: false
+
+      # From here on the repo's code runs. No later step of this job gets a credential.
+      - name: Install dependencies
+        working-directory: app
+        run: pnpm install --frozen-lockfile
+
+      - name: Run the repo's deploy checks
+        working-directory: app
+        run: pnpm run check:deploy
+
+      - name: Bundle every deployment without uploading
+        env:
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          APP_ROOT: ${{ github.workspace }}/app
+          BUNDLE_ROOT: ${{ github.workspace }}/bundle
+        run: node control/scripts/service-deploy/cli.mjs build
+
+      - name: Seal the bundle
+        run: seal-pack --include-hidden "service-bundle-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" bundle/
+
+      - name: Upload the sealed bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: service-bundle-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/seal/art/service-bundle-${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload sealed log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.SEAL_LOG_ARTIFACT }}
+          path: ${{ runner.temp }}/seal/out/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  deploy:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    outputs:
+      state: ${{ steps.deploy.outputs.state }}
+    # One upload at a time. A run may upload several Workers and a job has one
+    # group, so all service deploys share it.
+    concurrency:
+      group: service-deploy
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - name: Seal job output
+        shell: bash
+        run: |
+          u="https://raw.githubusercontent.com/Lascade-Co/actions/${{ github.workflow_sha }}/scripts/seal/install.sh"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/seal-install.tmp" "$u"
+          test -s "$RUNNER_TEMP/seal-install.tmp" && mv "$RUNNER_TEMP/seal-install.tmp" "$RUNNER_TEMP/seal-install.sh"
+          SEAL_REF="${{ github.workflow_sha }}" bash "$RUNNER_TEMP/seal-install.sh"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Download central deployment controls at the runner commit
+        env:
+          CONTROL_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p control/scripts/service-deploy control/scripts/vinext
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
+            curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
+            test -s "control/$file.tmp"
+            mv "control/$file.tmp" "control/$file"
+          done
+
+      - name: Validate dispatch before minting a source token
+        id: preflight
+        env:
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+        run: node control/scripts/service-deploy/cli.mjs preflight
+
+      - name: Mint source configuration and verification token
+        id: source-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: ${{ steps.preflight.outputs.owner }}
+          repositories: ${{ steps.preflight.outputs.repo_name }}
+          permission-contents: read
+
+      - name: Read the pinned Wrangler version
+        id: version
+        env:
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          GH_TOKEN: ${{ steps.source-token.outputs.token }}
+        run: node control/scripts/service-deploy/cli.mjs version
+
+      - name: Install pinned standalone Wrangler
+        env:
+          WRANGLER_VERSION: ${{ steps.version.outputs.wrangler_version }}
+        run: npm install --prefix "$RUNNER_TEMP/service-tools" --no-audit --no-fund "wrangler@$WRANGLER_VERSION"
+
+      - name: Download the bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: service-bundle-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifact
+
+      - name: Unseal the bundle
+        env:
+          REPO_AGE_KEY: ${{ secrets.REPO_AGE_KEY }}
+        run: seal-unpack artifact bundle
+
+      - name: Import production values from Infisical
+        env:
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          INFISICAL_CLIENT_ID: ${{ secrets.INFISICAL_CLIENT_ID }}
+          INFISICAL_CLIENT_SECRET: ${{ secrets.INFISICAL_CLIENT_SECRET }}
+          INFISICAL_DOMAIN: ${{ secrets.INFISICAL_DOMAIN }}
+          SECRETS_FILE: ${{ runner.temp }}/service-secrets.json
+        run: node control/scripts/service-deploy/cli.mjs secrets
+
+      - name: Upload each bundle and verify it
+        id: deploy
+        env:
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          GH_TOKEN: ${{ steps.source-token.outputs.token }}
+          BUNDLE_ROOT: ${{ github.workspace }}/bundle
+          SECRETS_FILE: ${{ runner.temp }}/service-secrets.json
+          WRANGLER_BIN: ${{ runner.temp }}/service-tools/node_modules/wrangler/bin/wrangler.js
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node control/scripts/service-deploy/cli.mjs deploy
+
+      - name: Remove the secrets file and bundle
+        if: ${{ always() }}
+        run: |
+          rm -f "$RUNNER_TEMP/service-secrets.json"
+          rm -rf "$GITHUB_WORKSPACE/bundle" "$GITHUB_WORKSPACE/artifact"
+
+      - name: Upload sealed log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.SEAL_LOG_ARTIFACT }}
+          path: ${{ runner.temp }}/seal/out/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  report:
+    needs: [plan, build, deploy]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - name: Seal job output
+        shell: bash
+        run: |
+          u="https://raw.githubusercontent.com/Lascade-Co/actions/${{ github.workflow_sha }}/scripts/seal/install.sh"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/seal-install.tmp" "$u"
+          test -s "$RUNNER_TEMP/seal-install.tmp" && mv "$RUNNER_TEMP/seal-install.tmp" "$RUNNER_TEMP/seal-install.sh"
+          SEAL_REF="${{ github.workflow_sha }}" bash "$RUNNER_TEMP/seal-install.sh"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Download central deployment controls at the runner commit
+        env:
+          CONTROL_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p control/scripts/service-deploy control/scripts/vinext
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
+            curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
+            test -s "control/$file.tmp"
+            mv "control/$file.tmp" "control/$file"
+          done
+
+      - name: Validate dispatch before minting a source token
+        id: preflight
+        env:
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+        run: node control/scripts/service-deploy/cli.mjs preflight
+
+      - name: Mint commit status token
+        id: status-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: ${{ steps.preflight.outputs.owner }}
+          repositories: ${{ steps.preflight.outputs.repo_name }}
+          permission-statuses: write
+
+      - name: Report the final deployment status to the source commit
+        env:
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          GH_TOKEN: ${{ steps.status-token.outputs.token }}
+          STATUS_STATE: ${{ needs.deploy.result == 'success' && 'success' || 'failure' }}
+          DEPLOY_STATE: ${{ needs.deploy.outputs.state }}
+          STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
+        run: node control/scripts/service-deploy/cli.mjs status
+
+      - name: Upload sealed log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.SEAL_LOG_ARTIFACT }}
+          path: ${{ runner.temp }}/seal/out/
+          retention-days: 7
+          if-no-files-found: ignore

@@ -47,6 +47,13 @@ test('plan refuses a commit that is not the head of main', async t => {
   await assert.rejects(main('plan', env(scratch(t))), /not the head of main/);
 });
 
+test('version does not check the head, so a superseded deploy can end quietly', async t => {
+  const box = scratch(t);
+  api(t, { head: 'b'.repeat(40) });
+  await main('version', env(box));
+  assert.equal(readFileSync(box.path('output'), 'utf8'), 'wrangler_version=4.176.0\n');
+});
+
 test('a broken config is named and not quoted', async t => {
   api(t, { wrangler: '{"name": "hidden-text"' });
   await assert.rejects(main('plan', env(scratch(t))), { message: 'Invalid JSONC in wrangler.jsonc' });

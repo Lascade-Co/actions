@@ -53,7 +53,7 @@ COMPOSITES = composites_of(ROOT)
 
 EXPECTED_EXEMPT = {"deploy-trigger.yml", "seal-policy.yml", "static-pages-deploy-trigger.yml",
                    "vinext-deploy-trigger.yml", "web-checks.yml",
-                   "base-release.yml"}
+                   "base-release.yml", "service-deploy-trigger.yml"}
 SEALED_SHELLS = {"seal-bash {0}", "seal-bash-e {0}"}
 
 SETUP_NAME = "Seal job output"
