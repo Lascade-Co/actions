@@ -78,7 +78,9 @@ async function schedulesOf(plan, deployment, cloudflare) {
 
 // Every upload names its repo in the version message (Vinext's do too). Versions
 // made by a secret change or the dashboard have none.
-const repoOf = version => /^(Lascade-Co\/[A-Za-z0-9_.-]+)@[a-f0-9]{40}\b/.exec(version.annotations?.['workers/message'] ?? '')?.[1];
+// GitHub names are not case sensitive, and a hand deploy may give a short commit.
+const repoOf = version => /^(Lascade-Co\/[A-Za-z0-9_.-]+)@[a-f0-9]{7,40}\b/i.exec(version.annotations?.['workers/message'] ?? '')?.[1];
+const sameRepo = (left, right) => left?.toLowerCase() === right.toLowerCase();
 const ownerSearch = 100;
 
 // The Worker as it is now: the upload inherits from the latest version, and the
@@ -95,14 +97,16 @@ async function currentState(plan, deployment, cloudflare) {
   // The newest repo named in the history, past any secret changes, and every
   // repo the latest and active versions name.
   const owners = [repoOf(recent.find(repoOf) ?? {}), ...history.filter(version => ids.includes(version.id)).map(repoOf)].filter(Boolean);
-  const own = recent.find(version => repoOf(version) === plan.repo);
+  const own = recent.find(version => sameRepo(repoOf(version), plan.repo));
   const uploaded = own && await versionDetail(plan, deployment, own.id, cloudflare);
-  return { active, versions, latest: versions[0], owners, uploaded, listed: listed.map(secret => secret.name), schedules: await schedulesOf(plan, deployment, cloudflare) };
+  const service = await cloudflare(`/accounts/${plan.account_id}/workers/services/${deployment.worker}`);
+  const deployedFrom = service?.default_environment?.script?.last_deployed_from;
+  return { active, versions, latest: versions[0], owners, uploaded, deployedFrom, listed: listed.map(secret => secret.name), schedules: await schedulesOf(plan, deployment, cloudflare) };
 }
 
 // One repo cannot take over another's Worker and its secrets by accident.
 function checkOwner(plan, deployment, { owners }, adopt) {
-  const other = owners.find(owner => owner !== plan.repo);
+  const other = owners.find(owner => !sameRepo(owner, plan.repo));
   assert(!other, `Worker ${deployment.worker} belongs to ${other}: it was deployed from there`);
   if (owners.length || deployment.worker === plan.repo.split('/')[1]) return;
   const entry = `${plan.repo}:${deployment.worker}`;
@@ -121,11 +125,13 @@ function checkWorker(plan, wrangler, deployment, state, adopt) {
   assert(state.active.length <= 1 && state.active.every(version => version.percentage === 100),
     `${worker} has a traffic split: finish or roll back the gradual deployment first`);
   checkOwner(plan, deployment, state, adopt);
+  // --strict would abort at the upload, after earlier Workers went live.
+  assert(state.deployedFrom !== 'api', `${worker} was last changed through the API, so Wrangler's --strict would abort its upload. An admin checks what changed and deploys once by hand without --strict: see docs/service-deployment.md`);
 
   const latest = state.latest ? secretsOf(state.latest) : [];
   const secrets = new Set([...state.versions.flatMap(secretsOf), ...state.listed]);
   const dropped = [...secrets].filter(name => !latest.includes(name)).length;
-  assert(dropped === 0, `The latest version of ${worker} lacks ${counted(dropped, 'secret')} that it serves now, so an upload would drop ${dropped === 1 ? 'it' : 'them'}`);
+  assert(dropped === 0, `The latest version of ${worker} lacks ${counted(dropped, 'secret')} that it serves now, so an upload would drop ${dropped === 1 ? 'it' : 'them'}. Restore with \`wrangler versions secret put\`, or accept the loss with \`wrangler versions deploy\`: see docs/service-deployment.md`);
 
   const settings = settingsFor(wrangler, deployment.env);
   const clashes = [...bindingNames(settings)].filter(name => secrets.has(name)).length;
@@ -135,7 +141,10 @@ function checkWorker(plan, wrangler, deployment, state, adopt) {
   // repo's last upload had it, or else added by hand.
   const declared = configBindings(settings);
   const undeclared = [...new Set(state.versions.flatMap(settingsOf))].filter(binding => !declared.has(binding));
-  const uploaded = new Set(state.uploaded ? settingsOf(state.uploaded) : []);
+  // After a rollback a serving version of this repo holds what its newest upload
+  // may not.
+  const ours = state.versions.filter(version => sameRepo(repoOf(version), plan.repo));
+  const uploaded = new Set([state.uploaded, ...ours].filter(Boolean).flatMap(settingsOf));
   const byHand = undeclared.filter(binding => !uploaded.has(binding));
   assert(byHand.length === 0, `${worker} has bindings or vars in Cloudflare that the config does not declare and the repo never uploaded: ${byHand.join(', ')}. Add them to the config, or remove them in Cloudflare`);
   if (undeclared.length) console.log(`${worker}: removed from the config, so this upload drops ${undeclared.join(', ')}`);

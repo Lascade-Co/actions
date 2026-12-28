@@ -38,7 +38,8 @@ looks for it on each Worker: on the latest and every active version, and walking
 back through up to 100 versions past those that name no repo (a secret change or
 a dashboard edit makes such a version):
 
-- A message naming another repo stops the deploy. Vinext deploys count too.
+- A message naming another repo stops the deploy. Vinext deploys count too. The
+  repo is read without case, and the commit may be 7 to 40 characters.
 - With no repo named (the first deploy from here), the Worker's name must equal
   the repo's name, or the actions variable `SERVICE_ADOPT` (production
   environment) must hold `Lascade-Co/<repo>:<worker>`. Entries are separated by
@@ -95,16 +96,18 @@ and a Worker that has schedules is refused.
 
 ## What can go wrong
 
-Every refusal happens before the first upload. Beyond the config, the runner
-refuses a Worker that:
+The runner's own refusals all come before the first upload. Wrangler's, from
+`--strict` over dashboard changes, come at each Worker's upload, so earlier
+Workers may already be live. Beyond the config, the runner refuses a Worker that:
 
 - has a traffic split;
-- serves a secret its latest version lacks;
+- was last changed through the API (`last_deployed_from`; see below);
+- serves a secret its latest version lacks (see below);
 - has a secret with the name of a binding or `var` in the config;
 - has a binding or `var` added by hand: live, not in the config, and not in the
-  last version this repo uploaded (the error names it: add it to the config, or
-  remove it in Cloudflare). Without such a version, anything the config does not
-  declare counts.
+  last version this repo uploaded, nor in a serving version of this repo (the
+  error names it: add it to the config, or remove it in Cloudflare). Without such
+  a version, anything the config does not declare counts.
 
 A binding or `var` that the repo's last upload had and the config no longer
 declares is dropped, and the log names it.
@@ -114,6 +117,27 @@ was superseded; once uploads start they all finish. Each new version must have
 100% of traffic, keep every secret and match the schedules. On a failure the error
 says which Workers are live and which are not. Nothing is rolled back: fix the
 cause and re-run, or roll back by hand.
+
+### A secret the latest version lacks
+
+An upload inherits from the latest version, so it would drop a secret that only a
+serving version has. An admin picks one:
+
+```sh
+# Keep it: put it back on a new latest version. Wrangler asks for the value.
+pnpm exec wrangler versions secret put <NAME> --name <worker>
+
+# Lose it: serve the latest version, which lacks it.
+pnpm exec wrangler versions deploy <latest-version-id>@100 --name <worker>
+```
+
+Then re-run the deploy.
+
+### Accepted: hand changes that are not noticed
+
+The runner compares binding and `var` names and kinds only. A binding pointed at
+another resource by hand, or a `var` given another value, is overwritten by the
+config without a refusal from the runner.
 
 ### Wrangler's `--strict` refusal
 

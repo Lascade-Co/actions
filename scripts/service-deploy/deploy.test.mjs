@@ -20,7 +20,7 @@ const version = (id, { message = mine, secrets = ['ALPHA_SECRET', 'person@exampl
 // What `wrangler secret put` leaves behind: a version with the same bindings and no message.
 const secretPuts = (count, { from = 2, ...change } = {}) => Array.from({ length: count }, (_, i) => version(`s${i}`, { ...change, message: null, trigger: 'secret', at: from + i })).reverse();
 const secretsOf = record => record.versions.find(v => v.id === record.active).resources.bindings.filter(b => b.type === 'secret_text').map(b => b.name);
-const worker = ({ versions = [version('v0')], active = versions[0].id, schedules = [], listed, percentages } = {}) => ({ versions, active, schedules, listed, percentages });
+const worker = ({ versions = [version('v0')], active = versions[0].id, schedules = [], listed, percentages, deployedFrom = 'wrangler' } = {}) => ({ versions, active, schedules, listed, percentages, deployedFrom });
 
 // One record per Worker; `upload` changes it the way a successful `wrangler deploy` would.
 function world(t, { wrangler = single(), workers, upload, head = sha, secrets, adopt, accountId = account, bundler = fakeBundler(), fault } = {}) {
@@ -35,6 +35,11 @@ function world(t, { wrangler = single(), workers, upload, head = sha, secrets, a
   const cloudflare = async path => {
     requests.push(path);
     fault?.(path, uploads.length);
+    const service = /\/workers\/services\/([^/?]+)$/.exec(path)?.[1];
+    if (service) {
+      if (!state[service]) throw new Error(`API request failed (404) at ${path}`);
+      return { id: service, default_environment: { environment: 'production', script: { id: service, last_deployed_from: state[service].deployedFrom } } };
+    }
     const [, name, what, id] = /\/workers\/scripts\/([^/]+)\/([a-z]+)(?:\/([^?]+))?/.exec(path);
     const record = state[name];
     if (!record) throw new Error(`API request failed (404) at ${path}`);
@@ -329,6 +334,35 @@ test('secret changes do not hide the owner', async t => {
 test('a message that names no repo is walked past', async t => {
   const versions = [version('v1', { at: 2, message: 'hotfix' }), version('v0', { message: `Lascade-Co/other-service@${'d'.repeat(40)}` })];
   await refusedBeforeUpload([t, { workers: { 'example-service': worker({ versions }) } }], /belongs to Lascade-Co\/other-service/);
+});
+
+test('the owner is read without case and from a short commit', async t => {
+  const workers = message => ({ 'example-one': worker({ versions: [version('v0', { message })] }), 'example-two': worker() });
+  for (const message of [`lascade-co/Example-Service@${'c'.repeat(40)}`, 'Lascade-Co/example-service@abc1234', `Lascade-Co/example-service@${'ABCDEF1'} by hand`]) {
+    assert.deepEqual(await world(t, { wrangler: several(), workers: workers(message) }).run(), { state: 'deployed' }, message);
+  }
+  await refusedBeforeUpload([t, { wrangler: several(), workers: workers('lascade-co/other-service@abc1234') }], /example-one belongs to/);
+  for (const message of ['Lascade-Co/example-service@abc123', `Lascade-Co/example-service@${'a'.repeat(41)}`]) {
+    await refusedBeforeUpload([t, { wrangler: several(), workers: workers(message) }], /no deploy from a repo yet/);
+  }
+});
+
+test('after a rollback, what the serving version of this repo has does not block its removal', async t => {
+  const bindings = [{ type: 'plain_text', name: 'OLD_MODE' }];
+  const versions = [version('new', { at: 2 }), version('old', { bindings })];
+  assert.deepEqual(await world(t, { workers: { 'example-service': worker({ versions, active: 'old' }) } }).run(), { state: 'deployed' });
+});
+
+test('a Worker last changed through the API stops the run before the first upload', async t => {
+  const workers = { 'example-one': worker(), 'example-two': worker({ deployedFrom: 'api' }) };
+  await refusedBeforeUpload([t, { wrangler: several(), workers }], /example-two was last changed through the API.*without --strict.*service-deployment\.md/s);
+  // Dashboard changes are Wrangler's to judge: --strict compares them.
+  assert.deepEqual(await world(t, { workers: { 'example-service': worker({ deployedFrom: 'dash' }) } }).run(), { state: 'deployed' });
+});
+
+test('a secret the latest version lacks comes with the two ways out', async t => {
+  const versions = [version('v1', { at: 2, secrets: [] }), version('v0')];
+  await refusedBeforeUpload([t, { workers: { 'example-service': worker({ versions, active: 'v0' }) } }], /wrangler versions secret put.*wrangler versions deploy/s);
 });
 
 test('the walk for the owner stops after 100 versions', async t => {
