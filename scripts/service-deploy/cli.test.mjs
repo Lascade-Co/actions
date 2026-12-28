@@ -16,7 +16,7 @@ function api(t, { head = sha, wrangler = `// comment\n${JSON.stringify(single())
     const file = text => reply({ type: 'file', encoding: 'base64', size: Buffer.byteLength(text), content: Buffer.from(text).toString('base64') });
     if (pathname.endsWith('/contents/package.json')) return file(JSON.stringify(pkg()));
     if (pathname.endsWith('/contents/wrangler.jsonc')) return file(wrangler);
-    if (pathname.endsWith('/commits/main')) return reply({ sha: head });
+    if (pathname.endsWith('/commits/heads/main')) return reply({ sha: head });
     if (pathname.endsWith('/universal-auth/login')) return reply({ accessToken: 'x' });
     if (pathname.endsWith('/secrets/raw')) return reply({ secrets });
     if (pathname.includes('/statuses/')) return reply({});

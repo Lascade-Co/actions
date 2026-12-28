@@ -42,6 +42,14 @@ test('the build job installs, checks and bundles without keeping a token', () =>
   assert.doesNotMatch(jobs.build.slice(order[2]).join(''), /secrets\.|_TOKEN/);
 });
 
+test('the upload step gets the runner\'s account and the adoption list', () => {
+  const [[job, step]] = where(/SERVICE_ADOPT/);
+  assert.equal(job, 'deploy');
+  assert.match(step, /SERVICE_ADOPT: \$\{\{ vars\.SERVICE_ADOPT \}\}\n/);
+  assert.match(step, /CLOUDFLARE_ACCOUNT_ID: \$\{\{ secrets\.CLOUDFLARE_ACCOUNT_ID \}\}\n/);
+  assert.match(step, /cli\.mjs deploy\n/);
+});
+
 test('deploys queue and are never cancelled', () => {
   assert.match(jobs.deploy[0], /group: service-deploy\n\s+queue: max\n\s+cancel-in-progress: false/);
 });

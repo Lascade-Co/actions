@@ -86,6 +86,53 @@ test('a var that looks like a secret is refused', () => {
   make(wrangler);
 });
 
+test('a var naming something public is allowed, nested names are checked', () => {
+  const wrangler = single();
+  wrangler.vars = { TURNSTILE_PUBLIC_KEY: 'x', publicKey: 'x', SETTINGS: { publicToken: 'x', list: [{ region: 'x' }] } };
+  make(wrangler);
+  refused(w => { w.vars = { SETTINGS: { list: [{ apiKey: 'x' }] } }; }, /looks like a secret: SETTINGS\.list\.0\.apiKey/);
+});
+
+test('every binding entry needs its id or name', () => {
+  const cases = [
+    ['kv_namespaces', { binding: 'B' }, 'id'], ['r2_buckets', { binding: 'B' }, 'bucket_name'],
+    ['d1_databases', { binding: 'B', database_name: 'd' }, 'database_id'], ['services', { binding: 'B' }, 'service'],
+    ['vpc_services', { binding: 'B' }, 'service_id'], ['workflows', { binding: 'B' }, 'name'],
+    ['vectorize', { binding: 'B' }, 'index_name'], ['analytics_engine_datasets', { binding: 'B' }, 'dataset'],
+    ['ratelimits', { name: 'B' }, 'namespace_id'],
+  ];
+  for (const [key, entry, field] of cases) {
+    refused(w => { w[key] = [entry]; }, new RegExp(`${key} B needs ${field}`));
+    refused(w => { w[key] = [{ [field]: 'x' }]; }, new RegExp(`${key} has an entry without a binding name`));
+  }
+  refused(w => { w.durable_objects = { bindings: [{ name: 'B' }] }; }, /durable_objects\.bindings B needs class_name/);
+  refused(w => { w.queues = { producers: [{ binding: 'B' }] }; }, /queues\.producers B needs queue/);
+  refused(w => { w.queues = { consumers: [{}] }; }, /queues\.consumers.*needs queue/);
+  for (const key of ['ai', 'images', 'version_metadata']) refused(w => { w[key] = {}; }, new RegExp(`${key} has an entry without a binding name`));
+});
+
+test('class transfers from another script and class deletions are left to an admin', () => {
+  refused(w => { w.migrations = [{ tag: 'v1', deleted_classes: ['A'] }]; }, /deleted_classes/);
+  refused(w => { w.migrations = [{ tag: 'v1', transferred_classes: [{ from: 'A', from_script: 's', to: 'A' }] }]; }, /transferred_classes/);
+  refused(w => { w.migrations = {}; }, /migrations/);
+  const wrangler = single();
+  wrangler.migrations = [{ tag: 'v1', new_sqlite_classes: ['A'] }, { tag: 'v2', renamed_classes: [{ from: 'A', to: 'B' }] }];
+  make(wrangler);
+});
+
+test('Wrangler older than the central minimum is refused', () => {
+  for (const version of ['4.175.9', '3.200.0']) {
+    const source = pkg();
+    source.devDependencies.wrangler = version;
+    assert.throws(() => make(single(), source), /4\.176\.0 or later/);
+  }
+  for (const version of ['4.176.1', '4.200.0', '5.0.0']) {
+    const source = pkg();
+    source.devDependencies.wrangler = version;
+    make(single(), source);
+  }
+});
+
 test('one account, valid and distinct Worker names', () => {
   refused(w => { w.env.two.account_id = '9'.repeat(32); }, /account_id/, several);
   refused(w => { delete w.account_id; }, /account_id/);

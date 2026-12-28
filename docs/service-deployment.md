@@ -14,17 +14,43 @@ Only `main` deploys. There are no previews and no `dev` or staging deploys.
 
 ## Source repository contract
 
-- `package.json` pins `packageManager` (pnpm) and an exact `wrangler` version, and
-  has a `check:deploy` script. `pnpm-lock.yaml` is committed. No submodules.
+- `package.json` pins `packageManager` (pnpm) and an exact `wrangler` version,
+  4.176.0 or later, and has a `check:deploy` script. `pnpm-lock.yaml` is committed. No submodules.
 - `wrangler.jsonc` may hold comments and trailing commas. With a top-level
   `main` it deploys one Worker and may not declare `env`. Without one, every `env`
   is its own Worker, deployed in order; each needs `name` and `main`, and its own
   bindings and `vars` (Wrangler does not inherit them).
-- `workers_dev` and `preview_urls` are `false`. All Workers use one `account_id`.
+- `workers_dev` and `preview_urls` are `false`. All Workers use one `account_id`,
+  which must be the runner's `CLOUDFLARE_ACCOUNT_ID`.
+- Every binding names its resource (`id`, `bucket_name`, `database_id`,
+  `service`, `queue` and so on), so Wrangler never creates one.
 - The Worker already exists, and an admin has added it to the deploy token.
 
 A request names only the repo and the commit, plus `project_slug`. Call it with
 [`triggers/service-deploy.yml`](../triggers/service-deploy.yml).
+
+## Which repo owns a Worker
+
+Every upload carries the message `<repo>@<sha>`. Before uploading, the runner
+reads it on the latest and every active version of each Worker:
+
+- A message naming another repo stops the deploy. Vinext deploys count too.
+- With no repo named (the first deploy from here), the Worker's name must equal
+  the repo's name, or the actions variable `SERVICE_ADOPT` (production
+  environment) must hold `Lascade-Co/<repo>:<worker>`. Entries are separated by
+  spaces. Remove an entry after the first deploy. The variable's value shows in
+  this public repo's step header.
+
+A change made in the dashboard or with `wrangler secret put` makes a version
+without the message. If that version is the latest and the active one, the rule
+for a first deploy applies again.
+
+This guards against accidents, such as a copied `wrangler.jsonc`, between repo
+owners who are trusted. To move a Worker to another repo, an admin deploys it
+once by hand with the new message.
+
+Accepted: `project_slug` and shared resources (queues, D1, KV, services) are not
+tied to a repo.
 
 ## What the config may hold
 
@@ -45,8 +71,11 @@ Also refused:
 - `build`: it would run again during the upload, next to the token.
 - `route` and `routes`: hostnames are managed outside this runner.
 - `d1_databases[].migrations_dir`: D1 migrations are not applied yet.
+- `deleted_classes`, and `transferred_classes` with `from_script`, in
+  `migrations`: an admin does these by hand, then removes the key from that entry
+  and keeps its `tag`.
 - A `vars` name containing a word such as `SECRET`, `TOKEN`, `PASSWORD`, `PASS`,
-  `PRIVATE` or `KEY`. This also catches public keys; store those elsewhere.
+  `PRIVATE` or `KEY`, at any depth. A name containing `PUBLIC` is allowed.
 - Build settings that are not listed, such as `define`, `alias`, `rules` or
   `tsconfig`. Add them to `scripts/service-deploy/contract.mjs` when a service
   needs one.
@@ -66,12 +95,34 @@ and a Worker that has schedules is refused.
 
 ## What can go wrong
 
-Every refusal happens before the first upload. If a newer commit is on `main` by
-then, nothing is uploaded and the status says it was superseded; once uploads
-start they all finish. Each new version must have 100% of traffic, keep every
-secret and match the schedules. On a failure the error says which Workers are
-live and which are not. Nothing is rolled back: fix the cause and re-run, or roll
-back by hand.
+Every refusal happens before the first upload. Beyond the config, the runner
+refuses a Worker that:
+
+- has a traffic split;
+- serves a secret its latest version lacks;
+- has a secret with the name of a binding or `var` in the config;
+- has a binding or `var` in Cloudflare that the config does not declare (the error
+  names it: add it to the config, or remove it in Cloudflare).
+
+If a newer commit is on `main` by then, nothing is uploaded and the status says it
+was superseded; once uploads start they all finish. Each new version must have
+100% of traffic, keep every secret and match the schedules. On a failure the error
+says which Workers are live and which are not. Nothing is rolled back: fix the
+cause and re-run, or roll back by hand.
+
+### Wrangler's `--strict` refusal
+
+The upload uses `--strict`, so Wrangler aborts instead of overriding changes made
+outside it: a Worker last changed through the API, or dashboard settings that
+the config would undo. To clear it, an admin checks what changed, puts anything
+to keep into the config, and deploys once by hand from a checkout of `main`,
+without `--strict` and with the repo's message (add `--env` for a several-Worker
+config):
+
+```sh
+pnpm install --frozen-lockfile
+pnpm exec wrangler deploy --message "Lascade-Co/<repo>@$(git rev-parse HEAD)"
+```
 
 All service deploys share one queue. Vinext deploys have their own, so one Worker
 must not be deployed by both.

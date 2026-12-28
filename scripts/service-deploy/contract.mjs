@@ -3,6 +3,14 @@
 import { posix } from 'node:path';
 import { assert, normalizeProjectSlug, resourceBindingNames } from '../vinext/config.mjs';
 
+// The upload relies on this version's --strict and source map behaviour.
+const minimumWrangler = [4, 176, 0];
+const atLeast = (version, minimum) => {
+  const parts = version.split('.').map(Number);
+  const first = parts.findIndex((part, i) => part !== minimum[i]);
+  return first === -1 || parts[first] > minimum[first];
+};
+
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 export function validatePayload(payload) {
@@ -34,7 +42,80 @@ const nestedKeys = {
 };
 
 const secretWords = new Set(['SECRET', 'SECRETS', 'TOKEN', 'TOKENS', 'PASS', 'PASSWD', 'PASSWORD', 'PASSWORDS', 'PWD', 'CREDENTIAL', 'CREDENTIALS', 'PRIVATE', 'KEY', 'KEYS', 'APIKEY', 'DSN']);
-const looksSecret = name => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase().split(/[^A-Z0-9]+/).some(word => secretWords.has(word));
+const looksSecret = name => !name.toUpperCase().includes('PUBLIC') &&
+  name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase().split(/[^A-Z0-9]+/).some(word => secretWords.has(word));
+
+// Names inside a JSON var count too.
+function checkVarNames(value, path, where) {
+  if (value === null || typeof value !== 'object') return;
+  for (const [name, inner] of Object.entries(value)) {
+    assert(Array.isArray(value) || !looksSecret(name), `${where}vars has a name that looks like a secret: ${path}${name}`);
+    checkVarNames(inner, `${path}${name}.`, where);
+  }
+}
+
+// Every binding names an existing resource: without it Wrangler may create one.
+// [config key, the field holding the binding's name, the field naming the resource, the type Cloudflare reports]
+const bindingKinds = [
+  ['kv_namespaces', 'binding', 'id', 'kv_namespace'],
+  ['r2_buckets', 'binding', 'bucket_name', 'r2_bucket'],
+  ['d1_databases', 'binding', 'database_id', 'd1'],
+  ['services', 'binding', 'service', 'service'],
+  ['vpc_services', 'binding', 'service_id', 'vpc_service'],
+  ['workflows', 'binding', 'name', 'workflow'],
+  ['vectorize', 'binding', 'index_name', 'vectorize'],
+  ['analytics_engine_datasets', 'binding', 'dataset', 'analytics_engine'],
+  ['ratelimits', 'name', 'namespace_id', 'ratelimit'],
+  ['durable_objects.bindings', 'name', 'class_name', 'durable_object_namespace'],
+  ['queues.producers', 'binding', 'queue', 'queue'],
+  ['queues.consumers', null, 'queue', null],
+  ['ai', 'binding', null, 'ai'],
+  ['images', 'binding', null, 'images'],
+  ['version_metadata', 'binding', null, 'version_metadata'],
+  ['assets', null, null, 'assets'],
+];
+
+const filled = value => typeof value === 'string' && value.length > 0;
+
+function entriesOf(settings, key) {
+  const [first, second] = key.split('.');
+  const value = second ? settings[first]?.[second] : settings[first];
+  return value === undefined ? [] : Array.isArray(value) ? value : [value];
+}
+
+function checkBindings(settings, where) {
+  for (const [key, nameField, resourceField] of bindingKinds) {
+    if (key === 'assets') continue;
+    const [first, second] = key.split('.');
+    const value = second ? settings[first]?.[second] : undefined;
+    assert(value === undefined || Array.isArray(value), `${where}${key} must be a list of bindings`);
+    for (const entry of entriesOf(settings, key)) {
+      assert(plain(entry), `${where}${key} must be a list of bindings`);
+      assert(!nameField || filled(entry[nameField]), `${where}${key} has an entry without a binding name`);
+      assert(!resourceField || filled(entry[resourceField]), `${where}${key} ${nameField ? entry[nameField] : 'entry'} needs ${resourceField}`);
+    }
+  }
+}
+
+// What the new version will have, as `kind name` pairs comparable with Cloudflare's.
+export const bindingKind = type => (type === 'plain_text' || type === 'json' ? 'var' : type);
+
+export const configBindings = settings => new Set([
+  ...Object.keys(settings.vars ?? {}).map(name => `var ${name}`),
+  ...bindingKinds.flatMap(([key, nameField, , type]) => type === null ? [] : entriesOf(settings, key)
+    .map(entry => entry[nameField ?? 'binding']).filter(filled).map(name => `${type} ${name}`)),
+]);
+
+function checkMigrations(migrations, where) {
+  if (migrations === undefined) return;
+  assert(Array.isArray(migrations) && migrations.every(plain), `${where}migrations must be a list`);
+  for (const migration of migrations) {
+    assert(migration.deleted_classes === undefined, `${where}migrations has deleted_classes: an admin deletes classes by hand`);
+    const transfers = migration.transferred_classes ?? [];
+    assert(Array.isArray(transfers) && !transfers.some(transfer => transfer?.from_script !== undefined),
+      `${where}migrations has transferred_classes with from_script: an admin transfers classes by hand`);
+  }
+}
 
 function checkKeys(section, where, allowed) {
   for (const key of Object.keys(section)) {
@@ -82,7 +163,9 @@ function validateSettings(settings, where) {
   }
   if (settings.assets) insideRepo(settings.assets.directory, `${where}assets.directory`);
   if (settings.triggers) assert(Array.isArray(settings.triggers.crons) && settings.triggers.crons.every(cron => typeof cron === 'string' && cron), `${where}triggers.crons must be a list of schedules`);
-  for (const name of Object.keys(settings.vars ?? {})) assert(!looksSecret(name), `${where}vars has a name that looks like a secret: ${name}`);
+  checkVarNames(settings.vars, '', where);
+  checkBindings(settings, where);
+  checkMigrations(settings.migrations, where);
   assert(!(settings.d1_databases ?? []).some(database => database.migrations_dir !== undefined), `${where}d1_databases declares migrations_dir: D1 migrations are not applied by this runner yet, so remove it and apply them yourself`);
 }
 
@@ -91,6 +174,7 @@ export function plan(payload, { pkg, wrangler }) {
   assert(plain(pkg) && /^pnpm@\d+\.\d+\.\d+(?:\+sha\d+\.[a-f0-9]+)?$/.test(pkg.packageManager ?? ''), 'Pin pnpm in package.json packageManager');
   const wrangler_version = pkg.devDependencies?.wrangler ?? pkg.dependencies?.wrangler;
   assert(typeof wrangler_version === 'string' && /^\d+\.\d+\.\d+$/.test(wrangler_version), 'Pin an exact Wrangler version in package.json');
+  assert(atLeast(wrangler_version, minimumWrangler), `Pin Wrangler ${minimumWrangler.join('.')} or later in package.json`);
   assert(typeof pkg.scripts?.['check:deploy'] === 'string', 'Provide a check:deploy script in package.json');
   assert(plain(wrangler), 'wrangler.jsonc must hold an object');
 

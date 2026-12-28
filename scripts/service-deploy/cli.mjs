@@ -38,7 +38,7 @@ export async function main(command, env = process.env) {
   } else if (command === 'plan') {
     const result = plan(payload, await fetchSource(source, github));
     describe(result);
-    assert((await github(`/repos/${source.repo}/commits/main`)).sha === source.sha, 'The requested commit is not the head of main');
+    assert((await github(`/repos/${source.repo}/commits/heads/main`)).sha === source.sha, 'The requested commit is not the head of main');
     output('wrangler_version', result.wrangler_version);
   } else if (command === 'version') {
     // No head check: the deploy command reports a superseded commit itself.

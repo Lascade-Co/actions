@@ -285,6 +285,9 @@ jobs:
           SECRETS_FILE: ${{ runner.temp }}/service-secrets.json
           WRANGLER_BIN: ${{ runner.temp }}/service-tools/node_modules/wrangler/bin/wrangler.js
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # Workers a repo may take over on its first deploy, as `<repo>:<worker>`.
+          SERVICE_ADOPT: ${{ vars.SERVICE_ADOPT }}
         run: node control/scripts/service-deploy/cli.mjs deploy
 
       - name: Remove the secrets file and bundle
