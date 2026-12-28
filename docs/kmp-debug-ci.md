@@ -49,6 +49,13 @@ release caches. The Intel `macos-26-intel` trial timed out with the link still r
 native, device, screenshot or instrumented tests run in the hosted check job.
 The app's complete local acceptance gate remains separate.
 
+An app with `"own_mac": true` in `config/apps.json` (today travel-animator) runs `ios-build` here and in
+`kmp-build-release` on our own Mac, with the same `AMPER_IOS_RUNNER` switch as youme; see "Self-hosted Mac" in
+[amper-ci.md](amper-ci.md) for how to turn it off and what to approve first. The Mac runs one job at a time, so builds
+queue. There the job builds with the Mac's only Xcode, 27.1 (GitHub's Macs use 26.6), and the root-owned
+`/usr/local/ci-runner/android-sdk` (platform 37, build tools 36 and 37). It deletes `source/`, which holds rendered
+secrets, at the end. Install the new platform on the Mac before raising an app's `compileSdk`.
+
 ## Credentials and signing
 
 Each job mints a fresh GitHub App token scoped only to the source repository.

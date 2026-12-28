@@ -24,7 +24,8 @@ entry sets `"native_symbols": false`) and R8 mapping.
 The `gradle` OCI dependency bundle is restored with latest fallback and published on a miss.
 
 `ios-build` runs the source `scripts/ci/ios_release.py` on the free arm64 `macos-latest` runner
-(paid `macos-26-xlarge` is not allowed), Xcode 26.6, 90-minute timeout, Release configuration,
+(paid `macos-26-xlarge` is not allowed), Xcode 26.6, or on our own Mac with Xcode 27.1 for an app with
+`"own_mac": true` (travel-animator; see [kmp-debug-ci.md](kmp-debug-ci.md)), 90-minute timeout, Release configuration,
 production Infisical `/Local-Properties` rendered to `local.properties` exactly as the Staging
 job does, the production `google-services.json` from `/Build`, and the source-owned Native link
 recipe (Kotlin/Native release binary caches with a 3-GiB Native heap, as Staging). It

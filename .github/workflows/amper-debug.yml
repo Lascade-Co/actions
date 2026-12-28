@@ -96,7 +96,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
       # runs-on cannot read secrets, and GitHub drops job outputs that contain a secret's value, so output a flag.
       - name: Choose the iOS runner
-        if: ${{ steps.source.outputs.repo == 'Lascade-Co/youme' }}
+        if: ${{ steps.app.outputs.own_mac == 'true' }}
         run: if [ "$AMPER_IOS_RUNNER" = amper-ios ]; then echo "own_mac=true" >> "$GITHUB_OUTPUT"; fi
         id: runner
         env:
@@ -385,8 +385,8 @@ jobs:
   ios-build:
     # Free 7-GB arm64 image. ADR 0004: K/N's fixed 3 GB heap needs compact object headers here; expect 25-35 min cold.
     # Xcode 27 lives only on GitHub's xcode-27 image (macOS 27, preview); Apple requires the iOS 27 SDK from April 2027.
-    # Only youme may use our own Mac, while the synced secret AMPER_IOS_RUNNER is amper-ios (docs/amper-ci.md).
-    runs-on: ${{ needs.prepare.outputs.repo == 'Lascade-Co/youme' && needs.prepare.outputs.own_mac == 'true' && 'amper-ios' || 'xcode-27' }}
+    # Only apps with own_mac in config/apps.json may use our own Mac, while the synced secret AMPER_IOS_RUNNER is amper-ios (docs/amper-ci.md).
+    runs-on: ${{ needs.prepare.outputs.own_mac == 'true' && 'amper-ios' || 'xcode-27' }}
     environment: production
     timeout-minutes: 90
     # Runs PR code (./kotlin and Xcode's Build Kotlin phase): packages: read restores amper-release's bundles, and no

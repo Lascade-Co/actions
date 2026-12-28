@@ -42,7 +42,8 @@ def validate(payload, central_repo):
         raise ValueError('Release requires an immutable source SHA')
     owner, name = repo.split('/')
     return dict(repo=repo, owner=owner, name=name, branch='main', sha=sha, project_slug=app['project_slug'],
-                native_symbols=apps.outputs(app)['native_symbols'], ios_prod_profiles=apps.profile_variables(app, 'PROD'))
+                native_symbols=apps.outputs(app)['native_symbols'], ios_prod_profiles=apps.profile_variables(app, 'PROD'),
+                own_mac=apps.outputs(app)['own_mac'])
 
 
 def resolve(payload, central_repo, get=control.api):

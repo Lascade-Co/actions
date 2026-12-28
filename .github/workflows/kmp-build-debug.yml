@@ -35,6 +35,7 @@ jobs:
       build_number: ${{ steps.version.outputs.build_number }}
       kotlin_version: ${{ steps.version.outputs.kotlin_version }}
       angle_revision: ${{ steps.version.outputs.angle_revision }}
+      own_mac: ${{ steps.runner.outputs.own_mac }}
       ios_staging_profiles: ${{ steps.app.outputs.ios_staging_profiles }}
     steps:
       - name: Seal job output
@@ -99,6 +100,13 @@ jobs:
         working-directory: source
         env:
           RUN_NUMBER: ${{ github.run_number }}
+      # A flag, not the value: GitHub drops a job output that contains a secret, and runs-on cannot read secrets.
+      - name: Choose the iOS runner
+        if: ${{ steps.app.outputs.own_mac == 'true' }}
+        run: if [ "$AMPER_IOS_RUNNER" = amper-ios ]; then echo "own_mac=true" >> "$GITHUB_OUTPUT"; fi
+        id: runner
+        env:
+          AMPER_IOS_RUNNER: ${{ secrets.AMPER_IOS_RUNNER }}
       - name: Update Android PR status
         uses: ./control/actions/pr-status-comment
         with:
@@ -678,7 +686,8 @@ jobs:
   ios-build:
     # Free 7-GB arm64 image (macos-latest is macOS 26) with Xcode 26.6. The source repo links with
     # Kotlin/Native release caches; the Intel image timed out (>41 min link) and the uncached optimized link ran out of heap here (run 39952223435).
-    runs-on: macos-latest
+    # Only apps with own_mac in config/apps.json may use our own Mac, while the synced secret AMPER_IOS_RUNNER is amper-ios (docs/amper-ci.md).
+    runs-on: ${{ needs.prepare.outputs.own_mac == 'true' && 'amper-ios' || 'macos-latest' }}
     environment: production
     timeout-minutes: 90
     defaults: *id001
@@ -726,6 +735,14 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           path: source
           persist-credentials: false
+      # setup-xcode needs sudo, which the runner account on our own Mac lacks, and no Android SDK is preinstalled there.
+      # The runner's own DEVELOPER_DIR selects its only Xcode, 27.1; GitHub's Macs stay on 26.6.
+      - name: Check Xcode 27.1 and select the Android SDK on our own Mac
+        if: ${{ needs.prepare.outputs.own_mac == 'true' }}
+        run: |-
+          xcodebuild -version | grep -Fx 'Xcode 27.1'
+          test -d /usr/local/ci-runner/android-sdk/platforms
+          echo "ANDROID_HOME=/usr/local/ci-runner/android-sdk" >> "$GITHUB_ENV"
       - name: Read /Local-Properties from Infisical staging
         uses: Infisical/secrets-action@v1.0.18
         with:
@@ -754,6 +771,7 @@ jobs:
       - name: Install Firebase source for generated iOS config
         run: python3 "$RUNNER_TEMP/kmp-control.py" ios-inputs
       - name: Pin Xcode 26.6
+        if: ${{ needs.prepare.outputs.own_mac != 'true' }}
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: '26.6'
@@ -802,11 +820,12 @@ jobs:
         id: konan-cache
       # Resolve rewrites Package.resolved; hash it once so restore and publish share one key.
       - name: Compute SwiftPM cache key
-        run: echo "key=xcode-26-6-$SPM_HASH" >> "$GITHUB_OUTPUT"
+        run: echo "key=xcode-$XCODE-$SPM_HASH" >> "$GITHUB_OUTPUT"
         working-directory: .
         id: spm-key
         env:
           SPM_HASH: ${{ hashFiles('source/**/Package.resolved') }}
+          XCODE: ${{ needs.prepare.outputs.own_mac == 'true' && '27-1' || '26-6' }}
       - name: Restore swiftpm OCI bundle
         uses: ./control/actions/gh-bundle-cache
         with:
@@ -952,6 +971,11 @@ jobs:
           compression-level: 0
           overwrite: true
         if: ${{ always() }}
+      # Our own Mac is not wiped between jobs. .ci-local.env and local.properties hold secrets.
+      - name: Delete secrets and build products from our own Mac
+        if: ${{ always() && needs.prepare.outputs.own_mac == 'true' }}
+        run: rm -rf "$GITHUB_WORKSPACE/source"
+        working-directory: ${{ github.workspace }}
       - name: Upload sealed log
         if: always()
         uses: actions/upload-artifact@v7

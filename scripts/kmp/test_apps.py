@@ -78,7 +78,7 @@ def test_cli_writes_registry_outputs(tmp_path):
     assert result.returncode == 0, result.stderr
     assert out.splitlines() == ['bundle_id=com.lascade.hunch', 'package_name=com.lascade.hunch', 'metadata_repo=',
                                 'rollout_country=IN', 'rollout_fraction=0.2', 'native_symbols=false',
-                                'debug_package_name=', 'kmp_release=false',
+                                'debug_package_name=', 'kmp_release=false', 'own_mac=false',
                                 'ios_staging_profiles=' + ' '.join(f'IOS_STAGING_PROFILE_{t}_BASE64' for t in apps.DEFAULT_IOS_PROFILES),
                                 'ios_prod_profiles=' + ' '.join(f'IOS_PROD_PROFILE_{t}_BASE64' for t in apps.DEFAULT_IOS_PROFILES)]
 
@@ -206,7 +206,8 @@ def test_registry_file_is_valid_and_complete():
     for entry in data.values():
         assert {'bundle_id', 'package_name', 'metadata_repo', 'rollout', 'project_slug'} <= set(entry)
         assert set(entry) <= {'bundle_id', 'package_name', 'metadata_repo', 'rollout', 'project_slug', 'native_symbols',
-                              'debug_package_name', 'kmp_release', 'ios_profiles'}
+                              'debug_package_name', 'kmp_release', 'ios_profiles', 'own_mac'}
+        assert entry.get('own_mac') in (None, True)
         assert isinstance(entry.get('native_symbols', True), bool)
         assert isinstance(entry.get('kmp_release', False), bool)
     # the release workflows read prod signing secrets from this Infisical project, so the payload must match it

@@ -16,6 +16,10 @@ the source repo's own scripts/ci release scripts.
 (`APP` -> IOS_STAGING_PROFILE_APP_BASE64 / IOS_PROD_PROFILE_APP_BASE64). Omitted, it is Travel Animator's four
 targets, so an app with fewer targets lists only those it has.
 
+`own_mac: true` lets the app's iOS builds (amper and kmp, debug and release) use our own Mac
+while AMPER_IOS_RUNNER is on. That Mac is not wiped between jobs and uploads dSYMs to Google from its own network, so
+approve each app first (docs/amper-ci.md, "Self-hosted Mac").
+
 `--allow-unregistered` exists only for the legacy `publish-playstore` event, which other apps still send
 without registering: it keeps the original Play rollout (BD, 0.99) for them instead of failing.
 """
@@ -66,6 +70,7 @@ def outputs(app):
             'native_symbols': 'false' if app.get('native_symbols') is False else 'true',
             'debug_package_name': app.get('debug_package_name') or '',
             'kmp_release': 'true' if app.get('kmp_release') is True else 'false',
+            'own_mac': 'true' if app.get('own_mac') is True else 'false',
             'ios_staging_profiles': profile_variables(app, 'STAGING'),
             'ios_prod_profiles': profile_variables(app, 'PROD')}
 
