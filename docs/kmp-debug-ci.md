@@ -13,8 +13,9 @@ The authoritative approved plan is
 
 ## Contract
 
-Copy `triggers/kmp-debug.yml` into the app repository and set its Infisical project
-slug. It dispatches `kmp-debug` for same-repository PR opens, updates and reopens,
+Register the app in `config/apps.json`, then copy `triggers/kmp-debug.yml` into the app
+repository and set its Infisical project slug. `prepare` checks the repository and slug against
+the registry before minting any token. It dispatches `kmp-debug` for same-repository PR opens, updates and reopens,
 or a manual branch selection. It never checks out code in the privileged trigger
 and does not run on merges to main. The central runner independently rejects fork
 PRs and resolves the source to one immutable commit for every job. Manual builds
@@ -51,7 +52,8 @@ The app's complete local acceptance gate remains separate.
 ## Credentials and signing
 
 Each job mints a fresh GitHub App token scoped only to the source repository.
-That token also supplies `GH_TOKEN` for the app's pinned ANGLE release asset.
+That token also supplies `GH_TOKEN` for the app's pinned ANGLE release asset, when the app pins one
+(`angleRevision` in `shared/build.gradle.kts`; otherwise the ANGLE cache steps are skipped).
 Infisical machine identity reads the dispatched project, environment `staging`:
 
 - `/Local-Properties` is exported to a temporary file and rendered into Java
@@ -60,7 +62,8 @@ Infisical machine identity reads the dispatched project, environment `staging`:
   two template-excluded Zoho keys match the source template.
 - `/Build` supplies `KEYSTORE_BASE64`, `SERVICE_JSON_BASE64`, `KEYSTORE_PASSWORD`,
   `KEY_ALIAS`, `KEY_PASSWORD`, `IOS_CERTIFICATE_BASE64`,
-  `IOS_CERTIFICATE_PASSWORD` and the four explicit Staging profile variables.
+  `IOS_CERTIFICATE_PASSWORD` and an explicit `IOS_STAGING_PROFILE_<TARGET>_BASE64` for each
+  target in the registry's `ios_profiles` (default: Travel Animator's `APP`, `SHARE`, `NSE`, `WIDGET`).
   Android's signing values are mapped to the source's `_DEBUG` variable names.
 
 Shared GitHub secrets remain synced from the existing shared Infisical project:
