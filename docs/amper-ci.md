@@ -140,7 +140,8 @@ in `~/.m2`), `~/.konan/dependencies`, and `$RUNNER_TEMP/dd/SourcePackages` (reso
 
 **Self-hosted Mac.** GitHub's `xcode-27` runners are sometimes unavailable, and the job is cancelled after 15 minutes.
 `AMPER_IOS_RUNNER` in Infisical `common` (environment `dev`, folder `/Actions`), which syncs to this repo's `production`
-environment secrets, moves youme's `ios-build` to our own Mac; every other app stays on GitHub's:
+environment secrets, moves youme's `ios-build`, and travel-animator's in `kmp-build-debug`, to our own Mac; every other app
+stays on GitHub's:
 
 - Use the Mac: set it to `amper-ios`.
 - Go back: set any other value. Do this when the Mac is off: jobs wait in the queue instead of falling back. After a
@@ -151,7 +152,7 @@ environment secrets, moves youme's `ios-build` to our own Mac; every other app s
 The Mac was set up once by hand. The runner is registered to this repo only, with the single label `amper-ios`, and runs as
 the LaunchDaemon `com.lascade.ci-runner` under the non-admin `ci-runner` account; its log is
 `/Users/ci-runner/Library/Logs/runner.log`. `setup-xcode` cannot use `sudo` there, so `DEVELOPER_DIR` in the runner's `.env`
-selects Xcode: change it when the workflow's Xcode version changes. The job-started hook
+selects Xcode: change it when the workflow's Xcode version changes, and update the check in `kmp-build-debug`. The job-started hook
 `/usr/local/ci-runner/job-started.sh` clears signing files left by a killed job and keeps an empty default keychain, which
 `security cms` needs to read profiles. `amper-release` stays on GitHub's runners.
 Unlike a GitHub runner, this Mac is not wiped between jobs: code from one build can leave something behind that reads the
