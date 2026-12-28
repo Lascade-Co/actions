@@ -67,7 +67,8 @@ def validate(payload, central_repo):
     if not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{40}', sha):
         raise ValueError('Release requires an immutable source SHA')
     owner, name = repo.split('/')
-    return dict(repo=repo, owner=owner, name=name, branch='main', sha=sha, project_slug=app['project_slug'])
+    return dict(repo=repo, owner=owner, name=name, branch='main', sha=sha, project_slug=app['project_slug'],
+                own_mac=apps.outputs(app)['own_mac'])
 
 
 def resolve(payload, central_repo, get=kmp_control.api):

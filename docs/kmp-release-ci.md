@@ -1,10 +1,12 @@
 # KMP production release CI
 
 The source `release.yml` dispatches `kmp-release` from pushes to `main` and manual runs.
-The trusted central `kmp-build-release.yml` accepts only
-`Lascade-Co/travel-animator` (which must also be registered in `config/apps.json`, checked through
-`scripts/kmp/apps.py`), branch `main`, its immutable current SHA and project `travelanimator`. It validates before minting source-scoped GitHub App credentials.
-The entire release is serial (`kmp-release`, cancellation disabled). Stale requests fail;
+The trusted central `kmp-build-release.yml` accepts only a repository registered in
+`config/apps.json` with `"kmp_release": true` (checked through `scripts/kmp/apps.py`; today
+`Lascade-Co/travel-animator` and `Lascade-Co/toolbox`), branch `main`, its immutable current SHA and
+that entry's `project_slug`. It validates before minting source-scoped GitHub App credentials.
+Opt a repository in only once it has the `scripts/ci` release entrypoints this workflow runs.
+Each repository's release is serial (`kmp-release-<repo>`, cancellation disabled). Stale requests fail;
 the exact release bump subject from the release bot skips the next run.
 
 The prepare job invokes the source `scripts/ci/release_version.py --apply` exactly once to
@@ -17,37 +19,41 @@ notes are never truncated.
 
 `android` runs the source `scripts/ci/android_release.py` on Ubuntu with JDK 25, production
 Infisical `/Local-Properties` and `/Build`, release keystore/Firebase inputs and Crashlytics
-mapping upload enabled. It retains AAB, universal APK, native debug symbols and R8 mapping.
+mapping upload enabled. It retains AAB, universal APK, native debug symbols (unless the registry
+entry sets `"native_symbols": false`) and R8 mapping.
 The `gradle` OCI dependency bundle is restored with latest fallback and published on a miss.
 
 `ios-build` runs the source `scripts/ci/ios_release.py` on the free arm64 `macos-latest` runner
-(paid `macos-26-xlarge` is not allowed), Xcode 26.6, 90-minute timeout, Release configuration,
+(paid `macos-26-xlarge` is not allowed), Xcode 26.6, or on our own Mac with Xcode 27.1 for an app with
+`"own_mac": true` (travel-animator; see [kmp-debug-ci.md](kmp-debug-ci.md)), 90-minute timeout, Release configuration,
 production Infisical `/Local-Properties` rendered to `local.properties` exactly as the Staging
 job does, the production `google-services.json` from `/Build`, and the source-owned Native link
 recipe (Kotlin/Native release binary caches with a 3-GiB Native heap, as Staging). It
-restores/publishes Gradle, ANGLE, SwiftPM and Konan OCI bundles. The Konan bundle is shared
+restores/publishes Gradle, SwiftPM and Konan OCI bundles, and ANGLE for an app that pins
+`angleRevision` in `shared/build.gradle.kts`. The Konan bundle is shared
 with Staging because both build the same release caches; the SwiftPM bundle keeps a separate
 name because its paths differ. The archive and export retain an App Store IPA plus a dSYMs zip;
 production Firebase Crashlytics receives the unzipped dSYMs. This build does not upload the IPA to Apple;
 the `publish-kmp` consumer does that once it owns the publishing transaction.
 
-Infisical `travelanimator`, `prod`, `/Build` must supply:
+The app's Infisical project (`project_slug`), `prod`, `/Build` must supply:
 
 - Android `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`, `SERVICE_JSON_BASE64`.
 - Apple `IOS_CERTIFICATE_BASE64`, `IOS_CERTIFICATE_PASSWORD` (iOS reads `SERVICE_JSON_BASE64` too).
-- Apple `IOS_PROD_PROFILE_APP_BASE64`, `IOS_PROD_PROFILE_SHARE_BASE64`,
-  `IOS_PROD_PROFILE_NSE_BASE64`, `IOS_PROD_PROFILE_WIDGET_BASE64`.
+- Apple `IOS_PROD_PROFILE_<TARGET>_BASE64` for each target in the registry's `ios_profiles`
+  (default `APP`, `SHARE`, `NSE`, `WIDGET`, Travel Animator's targets; ToolBox lists only `APP`).
 
 The source prerelease checklist defines the exact production bundle IDs and installed
-profile names. The `apple-signing` composite installs the certificate and four profiles and
+profile names. The `apple-signing` composite installs the certificate and the app's profiles and
 always removes temporary profiles. Secrets are decoded without shell evaluation and stored
 with mode 0600. No generated configuration or signing input is a release asset.
 
-Only after both builds succeed does `release` validate all six nonempty assets and notes,
+Only after both builds succeed does `release` validate every nonempty asset (six, or five without
+native symbols) and the notes,
 commit `chore(release): vX.Y.Z (N) [skip ci]` as `github-actions[bot]`, and push the version
 commit and annotated `vX.Y.Z` tag atomically with a lease on the original main SHA. Only
 `gradle.properties` is staged. A concurrent source commit rejects the entire transaction.
-It then creates a draft GitHub release, uploads all six assets, and publishes the non-prerelease
+It then creates a draft GitHub release, uploads every asset, and publishes the non-prerelease
 release last. Thus `release: published` sees all assets and the source trigger can dispatch
 `publish-kmp` to both store consumers, each of which publishes only when the dispatch selects its
 store (see [Publish dispatch payload and store selection](#publish-dispatch-payload-and-store-selection)). The release body contains only the shared English notes.

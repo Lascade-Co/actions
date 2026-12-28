@@ -13,8 +13,9 @@ The authoritative approved plan is
 
 ## Contract
 
-Copy `triggers/kmp-debug.yml` into the app repository and set its Infisical project
-slug. It dispatches `kmp-debug` for same-repository PR opens, updates and reopens,
+Register the app in `config/apps.json`, then copy `triggers/kmp-debug.yml` into the app
+repository and set its Infisical project slug. `prepare` checks the repository and slug against
+the registry before minting any token. It dispatches `kmp-debug` for same-repository PR opens, updates and reopens,
 or a manual branch selection. It never checks out code in the privileged trigger
 and does not run on merges to main. The central runner independently rejects fork
 PRs and resolves the source to one immutable commit for every job. Manual builds
@@ -48,17 +49,18 @@ release caches. The Intel `macos-26-intel` trial timed out with the link still r
 native, device, screenshot or instrumented tests run in the hosted check job.
 The app's complete local acceptance gate remains separate.
 
-travel-animator's `ios-build` moves to our own Mac with the same `AMPER_IOS_RUNNER` switch as youme; see "Self-hosted Mac"
-in [amper-ci.md](amper-ci.md) for how to turn it off. The Mac runs one job at a time, so the two apps' builds queue. There
-the job builds with the Mac's only Xcode, 27.1 (GitHub's Macs and store releases use 26.6), and the root-owned
-`/usr/local/ci-runner/android-sdk` (platform 37, build tools 36 and 37). It deletes `source/`, which holds rendered secrets,
-at the end. Install the new platform on the Mac before raising the app's `compileSdk`. Other KMP apps and
-`kmp-build-release` stay on GitHub's runners.
+An app with `"own_mac": true` in `config/apps.json` (today travel-animator) runs `ios-build` here and in
+`kmp-build-release` on our own Mac, with the same `AMPER_IOS_RUNNER` switch as youme; see "Self-hosted Mac" in
+[amper-ci.md](amper-ci.md) for how to turn it off and what to approve first. The Mac runs one job at a time, so builds
+queue. There the job builds with the Mac's only Xcode, 27.1 (GitHub's Macs use 26.6), and the root-owned
+`/usr/local/ci-runner/android-sdk` (platform 37, build tools 36 and 37). It deletes `source/`, which holds rendered
+secrets, at the end. Install the new platform on the Mac before raising an app's `compileSdk`.
 
 ## Credentials and signing
 
 Each job mints a fresh GitHub App token scoped only to the source repository.
-That token also supplies `GH_TOKEN` for the app's pinned ANGLE release asset.
+That token also supplies `GH_TOKEN` for the app's pinned ANGLE release asset, when the app pins one
+(`angleRevision` in `shared/build.gradle.kts`; otherwise the ANGLE cache steps are skipped).
 Infisical machine identity reads the dispatched project, environment `staging`:
 
 - `/Local-Properties` is exported to a temporary file and rendered into Java
@@ -67,7 +69,8 @@ Infisical machine identity reads the dispatched project, environment `staging`:
   two template-excluded Zoho keys match the source template.
 - `/Build` supplies `KEYSTORE_BASE64`, `SERVICE_JSON_BASE64`, `KEYSTORE_PASSWORD`,
   `KEY_ALIAS`, `KEY_PASSWORD`, `IOS_CERTIFICATE_BASE64`,
-  `IOS_CERTIFICATE_PASSWORD` and the four explicit Staging profile variables.
+  `IOS_CERTIFICATE_PASSWORD` and an explicit `IOS_STAGING_PROFILE_<TARGET>_BASE64` for each
+  target in the registry's `ios_profiles` (default: Travel Animator's `APP`, `SHARE`, `NSE`, `WIDGET`).
   Android's signing values are mapped to the source's `_DEBUG` variable names.
 
 Shared GitHub secrets remain synced from the existing shared Infisical project:

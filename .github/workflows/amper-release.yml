@@ -36,6 +36,7 @@ jobs:
       bump: ${{ steps.version.outputs.bump }}
       release_id: ${{ steps.draft.outputs.release_id }}
       deps_key: ${{ steps.deps.outputs.key }}
+      own_mac: ${{ steps.runner.outputs.own_mac }}
     steps:
       - name: Seal job output
         shell: bash
@@ -55,6 +56,13 @@ jobs:
       - name: Validate release scope before minting credentials
         run: python3 control/scripts/amper/release.py validate
         id: payload
+      # A flag, not the value: GitHub drops a job output that contains a secret, and runs-on cannot read secrets.
+      - name: Choose the iOS runner
+        if: ${{ steps.payload.outputs.own_mac == 'true' }}
+        run: if [ "$AMPER_IOS_RUNNER" = amper-ios ]; then echo "own_mac=true" >> "$GITHUB_OUTPUT"; fi
+        id: runner
+        env:
+          AMPER_IOS_RUNNER: ${{ secrets.AMPER_IOS_RUNNER }}
       - name: Mint source-scoped GitHub App token
         uses: actions/create-github-app-token@v3.3.0
         with:
@@ -380,7 +388,8 @@ jobs:
   ios-build:
     # Free 7-GB arm64 image. ADR 0004: K/N's fixed 3 GB heap needs compact object headers here; expect 25-35 min cold.
     # Xcode 27 lives only on GitHub's xcode-27 image (macOS 27, preview); Apple requires the iOS 27 SDK from April 2027.
-    runs-on: xcode-27
+    # Only apps with own_mac in config/apps.json may use our own Mac, while the synced secret AMPER_IOS_RUNNER is amper-ios (docs/amper-ci.md).
+    runs-on: ${{ needs.prepare.outputs.own_mac == 'true' && 'amper-ios' || 'xcode-27' }}
     environment: production
     timeout-minutes: 90
     # packages: write only for the GHCR dependency bundles.
@@ -640,6 +649,7 @@ jobs:
       - name: Delete the IPA, archive and build products from the runner
         run: rm -rf "$RUNNER_TEMP/ios" "$RUNNER_TEMP/export" "$RUNNER_TEMP/app.xcarchive" "$RUNNER_TEMP/dd/Build" "$RUNNER_TEMP/ExportOptions.plist" build
         if: ${{ always() }}
+      # Never from our own Mac: PR builds share its cache folders. The publish steps need the scan below, so they skip too.
       # Bundles are public GHCR packages: prove neither the staging App Check debug token nor the prod keystore
       # password is in any cache path first. Read after the build, so the source's build never sees the file.
       - name: Read /Build from Infisical staging for the cache secret scan
@@ -654,7 +664,7 @@ jobs:
           secret-path: /Build
           export-type: file
           file-output-path: /.amper-staging-build.env
-        if: ${{ !cancelled() && steps.warm.outcome != 'skipped' && (steps.kotlin-cache.outputs.hit != 'true' || steps.konan-cache.outputs.hit != 'true' || steps.spm-cache.outputs.hit != 'true') }}
+        if: ${{ !cancelled() && needs.prepare.outputs.own_mac != 'true' && steps.warm.outcome != 'skipped' && (steps.kotlin-cache.outputs.hit != 'true' || steps.konan-cache.outputs.hit != 'true' || steps.spm-cache.outputs.hit != 'true') }}
       - name: Scan the dependency caches for build secrets
         run: |-
           python3 "$GITHUB_WORKSPACE/control/scripts/amper/release.py" check-cache \
@@ -666,7 +676,7 @@ jobs:
         id: cache-scan
         # The release does not depend on the cache; the publish steps require this step's outcome to be success.
         continue-on-error: true
-        if: ${{ !cancelled() && steps.warm.outcome != 'skipped' && (steps.kotlin-cache.outputs.hit != 'true' || steps.konan-cache.outputs.hit != 'true' || steps.spm-cache.outputs.hit != 'true') }}
+        if: ${{ !cancelled() && needs.prepare.outputs.own_mac != 'true' && steps.warm.outcome != 'skipped' && (steps.kotlin-cache.outputs.hit != 'true' || steps.konan-cache.outputs.hit != 'true' || steps.spm-cache.outputs.hit != 'true') }}
       - name: Delete the staging secrets file
         run: rm -f "$GITHUB_WORKSPACE/.amper-staging-build.env"
         if: ${{ always() }}

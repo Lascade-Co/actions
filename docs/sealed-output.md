@@ -85,8 +85,8 @@ environment allows (`main`). The policy test fails the job otherwise.
 ## Exemption
 
 A workflow is exempt when its only trigger is `workflow_call` and no workflow here calls it via
-`uses: ./.github/workflows/...` (the `*-deploy-trigger.yml` files, which run in callers' repos). Called workflows
-are sealed. `pull_request` workflows must not use secrets; `pull_request_target` is banned.
+`uses: ./.github/workflows/...` (the `*-deploy-trigger.yml` files, `web-checks.yml` and `base-release.yml`, which run
+in callers' repos; `seal-policy.yml` is exempt too and seals itself). Called workflows are sealed. `pull_request` workflows must not use secrets; `pull_request_target` is banned.
 `scripts/seal/test_workflow_policy.py` enforces all of this.
 
 ## Reading a run

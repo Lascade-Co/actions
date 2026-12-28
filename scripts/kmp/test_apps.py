@@ -78,7 +78,9 @@ def test_cli_writes_registry_outputs(tmp_path):
     assert result.returncode == 0, result.stderr
     assert out.splitlines() == ['bundle_id=com.lascade.hunch', 'package_name=com.lascade.hunch', 'metadata_repo=',
                                 'rollout_country=IN', 'rollout_fraction=0.2', 'native_symbols=false',
-                                'debug_package_name=']
+                                'debug_package_name=', 'kmp_release=false', 'own_mac=false',
+                                'ios_staging_profiles=' + ' '.join(f'IOS_STAGING_PROFILE_{t}_BASE64' for t in apps.DEFAULT_IOS_PROFILES),
+                                'ios_prod_profiles=' + ' '.join(f'IOS_PROD_PROFILE_{t}_BASE64' for t in apps.DEFAULT_IOS_PROFILES)]
 
 
 def test_native_symbols_required_unless_the_registry_opts_out(tmp_path):
@@ -204,8 +206,48 @@ def test_registry_file_is_valid_and_complete():
     for entry in data.values():
         assert {'bundle_id', 'package_name', 'metadata_repo', 'rollout', 'project_slug'} <= set(entry)
         assert set(entry) <= {'bundle_id', 'package_name', 'metadata_repo', 'rollout', 'project_slug', 'native_symbols',
-                              'debug_package_name'}
+                              'debug_package_name', 'kmp_release', 'ios_profiles', 'own_mac'}
+        assert entry.get('own_mac') in (None, True)
         assert isinstance(entry.get('native_symbols', True), bool)
+        assert isinstance(entry.get('kmp_release', False), bool)
     # the release workflows read prod signing secrets from this Infisical project, so the payload must match it
     assert data['Lascade-Co/TreasureHunch']['project_slug'] == 'treasurehunch'
     assert data['Lascade-Co/travel-animator']['project_slug'] == 'travelanimator'
+
+
+TOOLBOX = 'Lascade-Co/toolbox'
+
+
+def test_toolbox_is_a_kmp_release_app_with_one_ios_target(tmp_path):
+    result, out = run_cli('--repo', TOOLBOX, '--project-slug', 'toolbox-x-wl-6', tmp_path=tmp_path)
+    assert result.returncode == 0, result.stderr
+    lines = out.splitlines()
+    assert 'bundle_id=com.lascade.toolbox' in lines and 'native_symbols=false' in lines and 'kmp_release=true' in lines
+    assert 'ios_staging_profiles=IOS_STAGING_PROFILE_APP_BASE64' in lines
+    assert 'ios_prod_profiles=IOS_PROD_PROFILE_APP_BASE64' in lines
+    # Travel Animator keeps its four signed targets without listing them.
+    assert apps.outputs(apps.load_app(TA))['kmp_release'] == 'true'
+    assert apps.outputs(apps.load_app(TA))['ios_prod_profiles'].split() == [
+        f'IOS_PROD_PROFILE_{t}_BASE64' for t in ('APP', 'SHARE', 'NSE', 'WIDGET')]
+
+
+@pytest.mark.parametrize('profiles', [[], ['APP', 'APP'], ['app'], ['APP', 'X-Y'], 'APP', [1]])
+def test_ios_profiles_must_be_distinct_upper_case_names(tmp_path, monkeypatch, profiles):
+    registry = tmp_path / 'apps.json'
+    registry.write_text(json.dumps({'Lascade-Co/x': {
+        'bundle_id': 'com.x', 'package_name': 'com.x', 'metadata_repo': None,
+        'rollout': {'country': 'IN', 'fraction': 0.2}, 'project_slug': 'x', 'ios_profiles': profiles}}))
+    monkeypatch.setattr(apps, 'REGISTRY', registry)
+    with pytest.raises(SystemExit, match='ios_profiles'):
+        apps.load_app('Lascade-Co/x')
+
+
+def test_kmp_workflows_sign_registry_targets_and_check_the_registry_before_a_token():
+    debug, release = workflow('kmp-build-debug.yml'), workflow('kmp-build-release.yml')
+    assert 'IOS_STAGING_PROFILE_SHARE_BASE64' not in debug and 'IOS_PROD_PROFILE_SHARE_BASE64' not in release
+    assert 'profiles: ${{ needs.prepare.outputs.ios_staging_profiles }}' in debug
+    assert 'profiles: ${{ needs.prepare.outputs.ios_prod_profiles }}' in release
+    assert debug.index('kmp/apps.py --repo') < debug.index('Mint source-scoped GitHub App token')
+    # ANGLE caches only for apps that pin ANGLE
+    for text in (debug, release):
+        assert text.count("needs.prepare.outputs.angle_revision != ''") == 2

@@ -11,7 +11,7 @@ permissions:
   actions: read
   checks: read
 concurrency:
-  group: kmp-release
+  group: ${{ format('kmp-release-{0}', github.event.client_payload.repo) }}
   cancel-in-progress: false
 defaults:
   run:
@@ -34,6 +34,9 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       kotlin_version: ${{ steps.metadata.outputs.kotlin_version }}
       angle_revision: ${{ steps.metadata.outputs.angle_revision }}
+      native_symbols: ${{ steps.source.outputs.native_symbols }}
+      ios_prod_profiles: ${{ steps.source.outputs.ios_prod_profiles }}
+      own_mac: ${{ steps.runner.outputs.own_mac }}
     steps:
     - name: Seal job output
       shell: bash
@@ -65,6 +68,13 @@ jobs:
       run: python3 control/scripts/kmp/release.py resolve
       env:
         GH_TOKEN: ${{ steps.app-token.outputs.token }}
+    # A flag, not the value: GitHub drops a job output that contains a secret, and runs-on cannot read secrets.
+    - name: Choose the iOS runner
+      if: ${{ steps.source.outputs.own_mac == 'true' }}
+      run: if [ "$AMPER_IOS_RUNNER" = amper-ios ]; then echo "own_mac=true" >> "$GITHUB_OUTPUT"; fi
+      id: runner
+      env:
+        AMPER_IOS_RUNNER: ${{ secrets.AMPER_IOS_RUNNER }}
     - name: Checkout pinned source commit
       uses: actions/checkout@v7
       with:
@@ -296,7 +306,8 @@ jobs:
     # Free 7-GB arm64 image (macos-latest is macOS 26) with Xcode 26.6, as the Staging ios-build in
     # kmp-build-debug.yml. The source scripts/ci/ios_release.py links with Kotlin/Native release caches and the same 3-GiB Native heap;
     # paid macos-26-xlarge is not allowed (user, 2026-11-06).
-    runs-on: macos-latest
+    # Only apps with own_mac in config/apps.json may use our own Mac, while the synced secret AMPER_IOS_RUNNER is amper-ios (docs/amper-ci.md).
+    runs-on: ${{ needs.prepare.outputs.own_mac == 'true' && 'amper-ios' || 'macos-latest' }}
     environment: production
     timeout-minutes: 90
     defaults:
@@ -345,6 +356,14 @@ jobs:
       env:
         VERSION: ${{ needs.prepare.outputs.version }}
         BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+    # setup-xcode needs sudo, which the runner account on our own Mac lacks, and no Android SDK is preinstalled there.
+    # The runner's own DEVELOPER_DIR selects its only Xcode, 27.1; GitHub's Macs stay on 26.6.
+    - name: Check Xcode 27.1 and select the Android SDK on our own Mac
+      if: ${{ needs.prepare.outputs.own_mac == 'true' }}
+      run: |-
+        xcodebuild -version | grep -Fx 'Xcode 27.1'
+        test -d /usr/local/ci-runner/android-sdk/platforms
+        echo "ANDROID_HOME=/usr/local/ci-runner/android-sdk" >> "$GITHUB_ENV"
     - name: Read /Local-Properties from Infisical prod
       uses: Infisical/secrets-action@v1.0.18
       with:
@@ -373,6 +392,7 @@ jobs:
     - name: Install production Firebase source for generated iOS config
       run: python3 ../control/scripts/kmp/release.py ios-inputs
     - name: Pin Xcode 26.6
+      if: ${{ needs.prepare.outputs.own_mac != 'true' }}
       uses: maxim-lobanov/setup-xcode@v1
       with:
         xcode-version: '26.6'
@@ -422,11 +442,12 @@ jobs:
         token: ${{ github.token }}
       id: konan-cache
     - name: Compute SwiftPM cache key
-      run: echo "key=xcode-26-6-$SPM_HASH" >> "$GITHUB_OUTPUT"
+      run: echo "key=xcode-$XCODE-$SPM_HASH" >> "$GITHUB_OUTPUT"
       working-directory: .
       id: spm-key
       env:
         SPM_HASH: ${{ hashFiles('source/**/Package.resolved') }}
+        XCODE: ${{ needs.prepare.outputs.own_mac == 'true' && '27-1' || '26-6' }}
     - name: Restore swiftpm OCI bundle
       uses: ./control/actions/gh-bundle-cache
       with:
@@ -449,6 +470,8 @@ jobs:
         paths: source/shared/build/angle
         token: ${{ github.token }}
       id: angle-cache
+      # Apps without ANGLE (no angleRevision in shared/build.gradle.kts) have no bundle to restore.
+      if: ${{ needs.prepare.outputs.angle_revision != '' }}
     - name: Resolve pinned Swift packages
       run: python3 scripts/ci/ios_release.py --resolve-only
       env:
@@ -470,11 +493,8 @@ jobs:
     - name: Install temporary Apple distribution signing
       uses: ./control/actions/apple-signing
       with:
-        profiles: |-
-          IOS_PROD_PROFILE_APP_BASE64
-          IOS_PROD_PROFILE_SHARE_BASE64
-          IOS_PROD_PROFILE_NSE_BASE64
-          IOS_PROD_PROFILE_WIDGET_BASE64
+        # The app's targets from config/apps.json ios_profiles.
+        profiles: ${{ needs.prepare.outputs.ios_prod_profiles }}
         certificate-env: IOS_CERTIFICATE_BASE64
         certificate-password-env: IOS_CERTIFICATE_PASSWORD
     - name: Archive production Release with Kotlin/Native release caches
@@ -527,7 +547,7 @@ jobs:
         paths: source/shared/build/angle
         token: ${{ github.token }}
       continue-on-error: true
-      if: ${{ !cancelled() && steps.build.outcome != 'skipped' && steps.angle-cache.outputs.hit != 'true' }}
+      if: ${{ !cancelled() && steps.build.outcome != 'skipped' && needs.prepare.outputs.angle_revision != '' && steps.angle-cache.outputs.hit != 'true' }}
     - name: Publish gradle OCI bundle
       uses: ./control/actions/gh-bundle-cache
       with:
@@ -566,6 +586,11 @@ jobs:
         compression-level: 0
         overwrite: true
       if: ${{ always() }}
+    # Our own Mac is not wiped between jobs. .ci-local.env and local.properties hold secrets.
+    - name: Delete secrets and build products from our own Mac
+      if: ${{ always() && needs.prepare.outputs.own_mac == 'true' }}
+      run: rm -rf "$GITHUB_WORKSPACE/source"
+      working-directory: ${{ github.workspace }}
     - name: Upload sealed log
       if: always()
       uses: actions/upload-artifact@v7
@@ -659,14 +684,16 @@ jobs:
       working-directory: .
       env:
         REPO_AGE_KEY: ${{ secrets.REPO_AGE_KEY }}
-    - name: Validate all six assets and notes before changing main or tags
-      run: python3 ../control/scripts/kmp/release.py verify-assets --assets ../release-assets --notes ../release-notes/releasenotes.txt
+    - name: Validate every release asset and the notes before changing main or tags
+      run: python3 ../control/scripts/kmp/release.py verify-assets --repo "$SOURCE_REPO" --assets ../release-assets --notes ../release-notes/releasenotes.txt
+      env:
+        SOURCE_REPO: ${{ needs.prepare.outputs.repo }}
     - name: Atomically commit bump and tag with a main source-SHA lease
       id: push
       run: python3 ../control/scripts/kmp/release.py push-version
       env:
         GH_TOKEN: ${{ steps.app-token.outputs.token }}
-    - name: Publish GitHub release only after all six assets have uploaded
+    - name: Publish GitHub release only after every asset has uploaded
       run: python3 ../control/scripts/kmp/release.py publish --repo "$SOURCE_REPO" --tag "$RELEASE_TAG" --assets ../release-assets --notes
         ../release-notes/releasenotes.txt
       env:

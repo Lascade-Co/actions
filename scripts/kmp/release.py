@@ -14,27 +14,36 @@ import apps
 import control
 
 BOT_SUBJECT = re.compile(r'^chore\(release\): v\d+\.\d+\.\d+ \([1-9]\d*\) \[skip ci\]$')
-SOURCE_REPO = 'Lascade-Co/travel-animator'
+
+
+def release_app(repo):
+    """The registry entry of a repo allowed to release here; config/apps.json `kmp_release` opts a repo in.
+
+    Only repos with the source-owned scripts/ci release scripts this workflow runs may opt in."""
+    try:
+        app = apps.load_app(repo)
+    except SystemExit as error:
+        raise ValueError(str(error)) from None
+    if app.get('kmp_release') is not True:
+        raise ValueError('Only a KMP source repository registered with kmp_release may release')
+    return app
 
 
 def validate(payload, central_repo):
     if central_repo.lower() != 'lascade-co/actions':
         raise ValueError('Unexpected orchestration repository')
-    try:
-        apps.load_app(payload.get('repo', ''))
-    except SystemExit as error:
-        raise ValueError(str(error)) from None
-    # Only travel-animator has the source-owned scripts/ci release scripts this workflow runs.
-    if payload.get('repo', '').lower() != SOURCE_REPO.lower():
-        raise ValueError('Only the approved KMP source repository may release')
-    if payload.get('branch') != 'main' or payload.get('project_slug') != 'travelanimator':
-        raise ValueError('Release requires main and the travelanimator project')
+    repo = payload.get('repo', '')
+    app = release_app(repo)
+    # The project comes from the registry: a payload may not read another app's production secrets.
+    if payload.get('branch') != 'main' or payload.get('project_slug') != app['project_slug']:
+        raise ValueError(f'Release requires main and the {app["project_slug"]} project')
     sha = payload.get('sha', '')
     if not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{40}', sha):
         raise ValueError('Release requires an immutable source SHA')
-    owner, name = SOURCE_REPO.split('/')
-    return dict(repo=SOURCE_REPO, owner=owner, name=name, branch='main', sha=sha,
-                project_slug='travelanimator')
+    owner, name = repo.split('/')
+    return dict(repo=repo, owner=owner, name=name, branch='main', sha=sha, project_slug=app['project_slug'],
+                native_symbols=apps.outputs(app)['native_symbols'], ios_prod_profiles=apps.profile_variables(app, 'PROD'),
+                own_mac=apps.outputs(app)['own_mac'])
 
 
 def resolve(payload, central_repo, get=control.api):
@@ -118,10 +127,9 @@ def install_inputs(platform):
 def metadata():
     # Read dependency identities only; version arithmetic is exclusively source-owned.
     kotlin = re.search(r'^kotlin\s*=\s*"([0-9A-Za-z.+-]+)"', Path('gradle/libs.versions.toml').read_text(), re.M)
-    angle = re.search(r'val angleRevision = "([0-9a-f]{40})"', Path('shared/build.gradle.kts').read_text())
-    if not kotlin or not angle:
-        raise ValueError('Missing Kotlin version or ANGLE revision')
-    return dict(kotlin_version=kotlin[1], angle_revision=angle[1])
+    if not kotlin:
+        raise ValueError('Missing Kotlin version')
+    return dict(kotlin_version=kotlin[1], angle_revision=control.angle_revision())
 
 
 def push_version(source_sha, version, number):
@@ -167,12 +175,18 @@ def push_version(source_sha, version, number):
 
 
 ARTIFACT_SUFFIXES = ('.aab', '.apk', '.ipa', 'native-debug-symbols.zip', 'mapping.txt', 'dSYMs.zip')
+NATIVE_SYMBOLS = 'native-debug-symbols.zip'
 
 
-def release_assets(folder):
+def expected_suffixes(native_symbols=True):
+    """Every release asset; Play native symbols only for apps whose registry entry does not opt out."""
+    return tuple(s for s in ARTIFACT_SUFFIXES if native_symbols or s != NATIVE_SYMBOLS)
+
+
+def release_assets(folder, native_symbols=True):
     paths = [p for p in Path(folder).rglob('*') if p.is_file()]
     selected = []
-    for suffix in ARTIFACT_SUFFIXES:
+    for suffix in expected_suffixes(native_symbols):
         matches = [p for p in paths if p.name.endswith(suffix)]
         if len(matches) != 1 or not matches[0].stat().st_size:
             raise ValueError(f'Expected one nonempty release artifact ending in {suffix}')
@@ -180,12 +194,17 @@ def release_assets(folder):
     return selected
 
 
+def native_symbols(repo):
+    return apps.outputs(release_app(repo))['native_symbols'] == 'true'
+
+
 def publish(repo, tag, folder, notes_path):
-    if repo != SOURCE_REPO or not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag):
+    if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag):
         raise ValueError('Invalid release target')
+    symbols = native_symbols(repo)
     check_notes(notes_path)
-    assets = release_assets(folder)
-    # Publishing is the final step: release:published consumers see all six assets.
+    assets = release_assets(folder, symbols)
+    # Publishing is the final step: release:published consumers see every asset.
     # A rerun can repair a draft left by a failed asset upload, but never mutate a
     # release that has already been published.
     existing = subprocess.run(['gh', 'release', 'view', tag, '--repo', repo, '--json', 'isDraft'],
@@ -211,6 +230,7 @@ def main():
             item.add_argument('--prompt', required=True)
         elif command == 'check-notes': item.add_argument('path')
         elif command == 'verify-assets':
+            item.add_argument('--repo', required=True)
             item.add_argument('--assets', required=True)
             item.add_argument('--notes', required=True)
         elif command == 'publish':
@@ -225,7 +245,7 @@ def main():
     elif args.command == 'check-notes': check_notes(args.path)
     elif args.command == 'verify-assets':
         check_notes(args.notes)
-        release_assets(args.assets)
+        release_assets(args.assets, native_symbols(args.repo))
     elif args.command == 'push-version':
         control.output(push_version(os.environ['SOURCE_SHA'], os.environ['VERSION'], os.environ['BUILD_NUMBER']))
     elif args.command == 'publish': publish(args.repo, args.tag, args.assets, args.notes)

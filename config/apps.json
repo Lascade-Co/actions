@@ -4,7 +4,9 @@
     "package_name": "com.travelanimator.routemap",
     "metadata_repo": "Lascade-Co/travel-animator",
     "rollout": {"country": "BD", "fraction": 0.99},
-    "project_slug": "travelanimator"
+    "project_slug": "travelanimator",
+    "own_mac": true,
+    "kmp_release": true
   },
   "Lascade-Co/TreasureHunch": {
     "bundle_id": "com.lascade.hunch",
@@ -20,6 +22,7 @@
     "metadata_repo": null,
     "rollout": {"country": "IN", "fraction": 0.2},
     "project_slug": "youme",
+    "own_mac": true,
     "native_symbols": false
   },
   "Lascade-Co/Driver": {
@@ -30,5 +33,15 @@
     "project_slug": "driver",
     "native_symbols": false,
     "debug_package_name": "com.lascade.driver.debug"
+  },
+  "Lascade-Co/toolbox": {
+    "bundle_id": "com.lascade.toolbox",
+    "package_name": "com.lascade.toolbox",
+    "metadata_repo": null,
+    "rollout": {"country": "IN", "fraction": 0.2},
+    "project_slug": "toolbox-x-wl-6",
+    "native_symbols": false,
+    "kmp_release": true,
+    "ios_profiles": ["APP"]
   }
 }

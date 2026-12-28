@@ -140,8 +140,8 @@ in `~/.m2`), `~/.konan/dependencies`, and `$RUNNER_TEMP/dd/SourcePackages` (reso
 
 **Self-hosted Mac.** GitHub's `xcode-27` runners are sometimes unavailable, and the job is cancelled after 15 minutes.
 `AMPER_IOS_RUNNER` in Infisical `common` (environment `dev`, folder `/Actions`), which syncs to this repo's `production`
-environment secrets, moves youme's `ios-build`, and travel-animator's in `kmp-build-debug`, to our own Mac; every other app
-stays on GitHub's:
+environment secrets, moves `ios-build` in the amper and kmp debug and release workflows to our own Mac for apps
+with `"own_mac": true` in `config/apps.json` (youme and travel-animator); every other app stays on GitHub's:
 
 - Use the Mac: set it to `amper-ios`.
 - Go back: set any other value. Do this when the Mac is off: jobs wait in the queue instead of falling back. After a
@@ -152,13 +152,14 @@ stays on GitHub's:
 The Mac was set up once by hand. The runner is registered to this repo only, with the single label `amper-ios`, and runs as
 the LaunchDaemon `com.lascade.ci-runner` under the non-admin `ci-runner` account; its log is
 `/Users/ci-runner/Library/Logs/runner.log`. `setup-xcode` cannot use `sudo` there, so `DEVELOPER_DIR` in the runner's `.env`
-selects Xcode: change it when the workflow's Xcode version changes, and update the check in `kmp-build-debug`. The job-started hook
+selects Xcode: change it when the workflow's Xcode version changes, and update the check in both kmp workflows. The job-started hook
 `/usr/local/ci-runner/job-started.sh` clears signing files left by a killed job and keeps an empty default keychain, which
-`security cms` needs to read profiles. `amper-release` stays on GitHub's runners.
+`security cms` needs to read profiles.
 Unlike a GitHub runner, this Mac is not wiped between jobs: code from one build can leave something behind that reads the
 next job's secrets, including the CI App key. The build also uploads dSYMs to
-Crashlytics (Google) from the Mac's own network. So `runs-on` names each allowed source repo; add one only after
-approving both points for it.
+Crashlytics (Google) from the Mac's own network. So add `"own_mac": true` for an app only
+after approving both points for it. Store releases build there too, so debug PR builds share a machine with the production
+signing keys. For the same reason `amper-release` restores GHCR bundles there but never publishes them.
 
 **No secrets after PR code.** In `android` and `ios-build`, nothing after the first `./kotlin` or `xcodebuild` step
 uses `secrets.*` (only `github.token` and earlier step outputs): minting an App token there would hand
@@ -196,7 +197,7 @@ included. `android` and `ios-build` get `packages: read` and restore `amper-rele
 main: trusted to untrusted only); no `amper-debug` job has `packages: write` and none publishes a bundle
 (`DebugWorkflowShape` in `scripts/amper/test_release.py` enforces both). `bundle_cache.py` also runs `oras logout` before
 it returns, so no GHCR credential stays in `~/.docker/config.json` for later steps. Only `amper-release`, which runs on
-main, publishes bundles.
+main, publishes bundles, and only from GitHub's runners.
 
 ## Rule: no secret-bearing binaries or raw logs as Actions artifacts
 
@@ -226,7 +227,7 @@ when an app builds one; Kotlin Toolchain apps do not), which fires the source's 
 | --- | --- |
 | `prepare` | `release.py validate` before any token (registered repo, registry `project_slug`, `main`, full SHA). `resolve` pins main, rejects stale dispatches and skips the bot's own bump head. `bump`: patch +1 and build +1, or minor/major when a PR merged into main for that commit carries the `minor` or `major` label. Release notes as in `kmp-release` (reuse an updated `releasenotes.txt`, else Claude over the diff since the last tag), `check-notes`, then `draft` creates (or reuses) the draft release `vX.Y.Z` targeting the SHA and outputs its numeric `release_id`. The tag does not exist yet, so every later job addresses the draft by ID (REST API; any lookup error other than 404 fails). |
 | `android` (ubuntu, 60 min) | Prod `/Build`, `set-variant release`, `set-version`, `android-inputs` (upload keystore). With a Firebase app ID: drops the source's `com.crashlytics.RequireBuildId` override file from `<module>/res/values/` and runs `firebase crashlytics:mappingfile:generateid` into `<module>/res/values/crashlytics_mapping_file_id.xml` (firebase-tools pinned). `./kotlin package -m <module> -f aab` and `./kotlin build -m <module> -v release`; rejects an unsigned APK and an AAB that `jarsigner` does not verify; `check-mapping-id` proves the ID is packaged in both; uploads `mapping.txt` with `crashlytics:mappingfile:upload` using `FIREBASE_SERVICE_ACCOUNT_BASE64` (written 0600, deleted in `always()`); `sign-apk` zipaligns and signs the APK with the upload keystore (`kotlin build` leaves it unsigned) and verifies it; uploads AAB, APK and mapping to the draft by ID (`uploads.github.com/.../releases/{id}/assets`, replacing same-named assets) and outputs their `name:sha256` pairs. The Firebase CLI (`firebase-tools@15.34.2`, `--ignore-scripts`) is installed before any prod secret is in the environment. |
-| `ios-build` (xcode-27 image, Xcode 27.1, 90 min) | As `amper-debug`, with prod `/Build`, the `IOS_PROD_PROFILE_APP_BASE64` identity and `set-variant release --team --profile` (release IDs and plist, App Attest `production`, blank debug token). Exports the IPA, uploads dSYMs to Crashlytics, zips them, and uploads IPA and zip to the draft by ID, with their `name:sha256` pairs as job outputs. No TestFlight upload: `publish-appstore` takes the IPA from the release. |
+| `ios-build` (xcode-27 image or our own Mac, Xcode 27.1, 90 min) | As `amper-debug`, with prod `/Build`, the `IOS_PROD_PROFILE_APP_BASE64` identity and `set-variant release --team --profile` (release IDs and plist, App Attest `production`, blank debug token). Exports the IPA, uploads dSYMs to Crashlytics, zips them, and uploads IPA and zip to the draft by ID, with their `name:sha256` pairs as job outputs. No TestFlight upload: `publish-appstore` takes the IPA from the release. |
 | `release` | Runs only `set-version` on a fresh checkout, downloads the draft's assets (asset API, `Accept: application/octet-stream`) and body by ID, requiring exactly the uploaded names with matching SHA-256, `verify-assets` (exactly one nonempty file per required suffix, at most one native-symbols zip, nothing else), then `check-token` with staging `APPCHECK_DEBUG_TOKEN` read from an Infisical file that the step deletes: every zip entry of the AAB, APK and IPA is searched for the token in UTF-8 and UTF-16 (Kotlin/Native string literals), and only counts are printed. `push-version` commits `chore(release): vX.Y.Z (N) [skip ci]` and the annotated tag in one atomic push leased on the pinned SHA; the diff may touch only `version_files` and the pbxproj, and only their four version lines. `publish` checks the tag ref exists, then PATCHes the draft by ID to `draft: false`. |
 | `notify` | Telegram `release` message (`TELEGRAM_BOT_TOKEN`, chat from prod `/Build`). |
 
