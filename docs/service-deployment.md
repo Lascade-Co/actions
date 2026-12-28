@@ -34,7 +34,9 @@ A request names only the repo and the commit, plus `project_slug`. Call it with
 ## Which repo owns a Worker
 
 Every upload carries the message `<repo>@<sha>`. Before uploading, the runner
-reads it on the latest and every active version of each Worker:
+looks for it on each Worker: on the latest and every active version, and walking
+back through up to 100 versions past those that name no repo (a secret change or
+a dashboard edit makes such a version):
 
 - A message naming another repo stops the deploy. Vinext deploys count too.
 - With no repo named (the first deploy from here), the Worker's name must equal
@@ -42,10 +44,6 @@ reads it on the latest and every active version of each Worker:
   environment) must hold `Lascade-Co/<repo>:<worker>`. Entries are separated by
   spaces. Remove an entry after the first deploy. The variable's value shows in
   this public repo's step header.
-
-A change made in the dashboard or with `wrangler secret put` makes a version
-without the message. If that version is the latest and the active one, the rule
-for a first deploy applies again.
 
 This guards against accidents, such as a copied `wrangler.jsonc`, between repo
 owners who are trusted. To move a Worker to another repo, an admin deploys it
@@ -103,8 +101,13 @@ refuses a Worker that:
 - has a traffic split;
 - serves a secret its latest version lacks;
 - has a secret with the name of a binding or `var` in the config;
-- has a binding or `var` in Cloudflare that the config does not declare (the error
-  names it: add it to the config, or remove it in Cloudflare).
+- has a binding or `var` added by hand: live, not in the config, and not in the
+  last version this repo uploaded (the error names it: add it to the config, or
+  remove it in Cloudflare). Without such a version, anything the config does not
+  declare counts.
+
+A binding or `var` that the repo's last upload had and the config no longer
+declares is dropped, and the log names it.
 
 If a newer commit is on `main` by then, nothing is uploaded and the status says it
 was superseded; once uploads start they all finish. Each new version must have

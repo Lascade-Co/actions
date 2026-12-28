@@ -76,6 +76,11 @@ async function schedulesOf(plan, deployment, cloudflare) {
   return schedules.map(schedule => schedule.cron);
 }
 
+// Every upload names its repo in the version message (Vinext's do too). Versions
+// made by a secret change or the dashboard have none.
+const repoOf = version => /^(Lascade-Co\/[A-Za-z0-9_.-]+)@[a-f0-9]{40}\b/.exec(version.annotations?.['workers/message'] ?? '')?.[1];
+const ownerSearch = 100;
+
 // The Worker as it is now: the upload inherits from the latest version, and the
 // active ones are what serves.
 async function currentState(plan, deployment, cloudflare) {
@@ -83,21 +88,20 @@ async function currentState(plan, deployment, cloudflare) {
   const listed = await cloudflare(`${workerPath(plan, deployment.worker)}/secrets`);
   assert(Array.isArray(listed), 'Unexpected answer from Cloudflare');
   const history = await listVersions(cloudflare, workerPath(plan, deployment.worker));
-  const ids = [...new Set([newest(history)?.id, ...active.map(version => version.version_id)].filter(Boolean))];
-  const versions = await Promise.all(ids.map(async id => {
-    const detail = await versionDetail(plan, deployment, id, cloudflare);
-    // The list is known to carry annotations (tags are read from it).
-    return { ...detail, annotations: { ...detail.annotations, ...history.find(version => version.id === id)?.annotations } };
-  }));
-  return { active, versions, latest: versions[0], listed: listed.map(secret => secret.name), schedules: await schedulesOf(plan, deployment, cloudflare) };
+  const latest = newest(history);
+  const ids = [...new Set([latest?.id, ...active.map(version => version.version_id)].filter(Boolean))];
+  const versions = await Promise.all(ids.map(id => versionDetail(plan, deployment, id, cloudflare)));
+  const recent = history.toSorted((a, b) => Date.parse(b.metadata.created_on) - Date.parse(a.metadata.created_on)).slice(0, ownerSearch);
+  // The newest repo named in the history, past any secret changes, and every
+  // repo the latest and active versions name.
+  const owners = [repoOf(recent.find(repoOf) ?? {}), ...history.filter(version => ids.includes(version.id)).map(repoOf)].filter(Boolean);
+  const own = recent.find(version => repoOf(version) === plan.repo);
+  const uploaded = own && await versionDetail(plan, deployment, own.id, cloudflare);
+  return { active, versions, latest: versions[0], owners, uploaded, listed: listed.map(secret => secret.name), schedules: await schedulesOf(plan, deployment, cloudflare) };
 }
 
-// Every upload names its repo in the version message (Vinext's do too), so one
-// repo cannot take over another's Worker and its secrets by accident.
-function checkOwner(plan, deployment, { versions }, adopt) {
-  const owners = versions
-    .map(version => /^(Lascade-Co\/[A-Za-z0-9_.-]+)@[a-f0-9]{40}\b/.exec(version.annotations?.['workers/message'] ?? '')?.[1])
-    .filter(Boolean);
+// One repo cannot take over another's Worker and its secrets by accident.
+function checkOwner(plan, deployment, { owners }, adopt) {
   const other = owners.find(owner => owner !== plan.repo);
   assert(!other, `Worker ${deployment.worker} belongs to ${other}: it was deployed from there`);
   if (owners.length || deployment.worker === plan.repo.split('/')[1]) return;
@@ -105,6 +109,11 @@ function checkOwner(plan, deployment, { versions }, adopt) {
   assert((adopt ?? '').split(/\s+/).includes(entry),
     `Worker ${deployment.worker} has no deploy from a repo yet. If it belongs here, an admin adds ${entry} to the actions variable SERVICE_ADOPT (production environment; entries are separated by spaces), then re-runs this. The entry can go after the first deploy`);
 }
+
+// Bindings and vars as `kind name`; secrets are handled on their own.
+const settingsOf = version => version.resources.bindings
+  .filter(binding => !secretTypes.includes(binding.type))
+  .map(binding => `${bindingKind(binding.type)} ${binding.name}`);
 
 // Everything that would make an upload destroy or take over something.
 function checkWorker(plan, wrangler, deployment, state, adopt) {
@@ -122,12 +131,14 @@ function checkWorker(plan, wrangler, deployment, state, adopt) {
   const clashes = [...bindingNames(settings)].filter(name => secrets.has(name)).length;
   assert(clashes === 0, `${clashes} binding(s) or var(s) of ${worker} have the name of a secret already on the Worker, and would replace it`);
 
+  // Something only in Cloudflare was either dropped from the config, if the
+  // repo's last upload had it, or else added by hand.
   const declared = configBindings(settings);
-  const extra = new Set(state.versions.flatMap(version => version.resources.bindings)
-    .filter(binding => !secretTypes.includes(binding.type))
-    .map(binding => `${bindingKind(binding.type)} ${binding.name}`)
-    .filter(binding => !declared.has(binding)));
-  assert(extra.size === 0, `${worker} has bindings or vars in Cloudflare that the config does not declare: ${[...extra].join(', ')}. Add them to the config, or remove them in Cloudflare`);
+  const undeclared = [...new Set(state.versions.flatMap(settingsOf))].filter(binding => !declared.has(binding));
+  const uploaded = new Set(state.uploaded ? settingsOf(state.uploaded) : []);
+  const byHand = undeclared.filter(binding => !uploaded.has(binding));
+  assert(byHand.length === 0, `${worker} has bindings or vars in Cloudflare that the config does not declare and the repo never uploaded: ${byHand.join(', ')}. Add them to the config, or remove them in Cloudflare`);
+  if (undeclared.length) console.log(`${worker}: removed from the config, so this upload drops ${undeclared.join(', ')}`);
 
   assert(deployment.crons !== null || state.schedules.length === 0,
     `${worker} has schedules but its config has no triggers: list them in triggers.crons, or set it to [] to remove them`);

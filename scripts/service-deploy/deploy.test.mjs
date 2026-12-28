@@ -10,17 +10,20 @@ import { fakeBundler, payload, pkg, scratch, several, sha, single } from './fixt
 const account = '0'.repeat(32);
 const mine = `Lascade-Co/example-service@${'c'.repeat(40)}`;
 const secretBindings = names => names.map(name => ({ type: 'secret_text', name }));
-const version = (id, { message = mine, secrets = ['ALPHA_SECRET', 'person@example.com'], bindings = [], at = 1, tag } = {}) => ({
+const version = (id, { message = mine, secrets = ['ALPHA_SECRET', 'person@example.com'], bindings = [], at = 1, tag, trigger = 'version_upload' } = {}) => ({
   id,
-  metadata: { created_on: new Date(at * 1000).toISOString() },
-  annotations: { ...(message ? { 'workers/message': message } : {}), ...(tag ? { 'workers/tag': tag } : {}) },
-  resources: { bindings: [...secretBindings(secrets), ...bindings] },
+  number: at,
+  metadata: { source: 'wrangler', created_on: new Date(at * 1000).toISOString() },
+  annotations: { ...(message ? { 'workers/message': message } : {}), ...(tag ? { 'workers/tag': tag } : {}), 'workers/triggered_by': trigger },
+  resources: { script: {}, script_runtime: {}, bindings: [...secretBindings(secrets), ...bindings] },
 });
+// What `wrangler secret put` leaves behind: a version with the same bindings and no message.
+const secretPuts = (count, { from = 2, ...change } = {}) => Array.from({ length: count }, (_, i) => version(`s${i}`, { ...change, message: null, trigger: 'secret', at: from + i })).reverse();
 const secretsOf = record => record.versions.find(v => v.id === record.active).resources.bindings.filter(b => b.type === 'secret_text').map(b => b.name);
 const worker = ({ versions = [version('v0')], active = versions[0].id, schedules = [], listed, percentages } = {}) => ({ versions, active, schedules, listed, percentages });
 
 // One record per Worker; `upload` changes it the way a successful `wrangler deploy` would.
-function world(t, { wrangler = single(), workers, upload, head = sha, secrets, adopt, bareDetail = false, accountId = account, bundler = fakeBundler(), fault } = {}) {
+function world(t, { wrangler = single(), workers, upload, head = sha, secrets, adopt, accountId = account, bundler = fakeBundler(), fault } = {}) {
   const box = scratch(t);
   box.write('app/wrangler.jsonc', '{}');
   box.write('app/public/index.html', 'hi');
@@ -37,14 +40,16 @@ function world(t, { wrangler = single(), workers, upload, head = sha, secrets, a
     if (!record) throw new Error(`API request failed (404) at ${path}`);
     if (what === 'deployments') {
       const active = record.percentages ?? [[record.active, 100]];
-      return { deployments: [{ versions: active.map(([version_id, percentage]) => ({ version_id, percentage })) }] };
+      const { annotations } = record.versions.find(v => v.id === active[0][0]);
+      return { deployments: [{
+        source: 'wrangler', strategy: 'percentage', versions: active.map(([version_id, percentage]) => ({ version_id, percentage })),
+        annotations: { ...(annotations['workers/message'] ? { 'workers/message': annotations['workers/message'] } : {}), 'workers/triggered_by': annotations['workers/triggered_by'] === 'secret' ? 'secret' : 'deployment' },
+      }] };
     }
     if (what === 'secrets') return (record.listed ?? secretsOf(record)).map(secret => ({ name: secret, type: 'secret_text' }));
-    if (what === 'schedules') return { schedules: record.schedules.map(cron => ({ cron })) };
-    if (id) {
-      const { annotations, ...detail } = record.versions.find(v => v.id === id);
-      return bareDetail ? detail : { ...detail, annotations };
-    }
+    if (what === 'schedules') return { schedules: record.schedules.map(cron => ({ cron, created_on: '2026-01-01T00:00:00Z', modified_on: '2026-01-01T00:00:00Z' })) };
+    if (id) return record.versions.find(v => v.id === id);
+    // Newest first, as Cloudflare lists them.
     return { items: path.endsWith('&page=1') ? record.versions.map(({ resources, ...item }) => item) : [] };
   };
   const execute = (command, args, options) => {
@@ -61,7 +66,7 @@ function world(t, { wrangler = single(), workers, upload, head = sha, secrets, a
     const id = `v${uploads.length}`;
     const apply = ({ drop = false } = {}) => {
       const names = drop ? [] : [...new Set([...secretsOf(record), ...Object.keys(call.secrets ?? {})])];
-      record.versions = [version(id, { message: option('--message'), tag: option('--tag'), secrets: names, at: 100 + uploads.length }), ...record.versions];
+      record.versions = [version(id, { message: option('--message'), tag: option('--tag'), secrets: names, at: 1000 + uploads.length }), ...record.versions];
       record.active = id;
       delete record.listed;
       if (config.triggers) record.schedules = config.triggers.crons;
@@ -208,11 +213,6 @@ test('a Worker that another repo deployed is refused, whether that is the latest
   }
 });
 
-test('the owner is found when only the version list carries the message', async t => {
-  const workers = { 'example-service': worker({ versions: [version('v0', { message: other })] }) };
-  await refusedBeforeUpload([t, { workers, bareDetail: true }], /belongs to Lascade-Co\/other-service/);
-});
-
 test('an upload that cannot be found afterwards says so, and nothing about secrets', async t => {
   const made = world(t, { upload: () => {} });
   await assert.rejects(made.run(), error => {
@@ -276,7 +276,18 @@ test('secrets only the version bindings know still count as lost', async t => {
   await assert.rejects(world(t, { workers, upload: (name, record, apply) => apply({ drop: true }) }).run(), /2 secrets/);
 });
 
-test('a binding or var that exists only in Cloudflare stops the deploy and is named', async t => {
+// A repo upload, then a change made by hand on top of it.
+const byHand = (uploaded, added) => worker({ versions: [
+  version('v1', { at: 2, message: null, trigger: 'secret', bindings: [...uploaded, ...added] }),
+  version('v0', { bindings: uploaded }),
+] });
+const logged = t => {
+  const lines = [];
+  t.mock.method(console, 'log', line => lines.push(line));
+  return lines;
+};
+
+test('a binding or var added by hand since the repo\'s last upload is refused by name', async t => {
   const cases = [
     [{ type: 'kv_namespace', name: 'OLD_CACHE' }, /kv_namespace OLD_CACHE/],
     [{ type: 'plain_text', name: 'OLD_MODE' }, /var OLD_MODE/],
@@ -284,9 +295,46 @@ test('a binding or var that exists only in Cloudflare stops the deploy and is na
     [{ type: 'something_new', name: 'X' }, /something_new X/],
   ];
   for (const [binding, pattern] of cases) {
-    const workers = { 'example-one': worker({ versions: [version('v0', { bindings: [binding] })] }), 'example-two': worker() };
+    const workers = { 'example-one': byHand([], [binding]), 'example-two': worker() };
     await refusedBeforeUpload([t, { wrangler: several(), workers }], pattern);
   }
+  const workers = { 'example-service': byHand([{ type: 'plain_text', name: 'GONE' }], [{ type: 'plain_text', name: 'ADDED' }]) };
+  await refusedBeforeUpload([t, { workers }], error => /var ADDED/.test(error.message) && !error.message.includes('GONE'));
+});
+
+test('a binding or var the repo removed from its config is dropped and named', async t => {
+  const uploaded = [{ type: 'kv_namespace', name: 'OLD_CACHE' }, { type: 'plain_text', name: 'OLD_MODE' }];
+  for (const versions of [
+    [version('v0', { bindings: uploaded })],
+    [...secretPuts(3, { bindings: uploaded }), version('v0', { bindings: uploaded })],
+  ]) {
+    const lines = logged(t);
+    assert.deepEqual(await world(t, { workers: { 'example-service': worker({ versions }) } }).run(), { state: 'deployed' });
+    assert.ok(lines.some(line => /example-service.*kv_namespace OLD_CACHE.*var OLD_MODE/.test(line)), lines.join('\n'));
+  }
+});
+
+test('without an upload from this repo, anything only in Cloudflare is refused', async t => {
+  const versions = [version('v0', { message: null, bindings: [{ type: 'plain_text', name: 'OLD_MODE' }] })];
+  await refusedBeforeUpload([t, { workers: { 'example-service': worker({ versions }) } }], /var OLD_MODE/);
+});
+
+test('secret changes do not hide the owner', async t => {
+  const other = `Lascade-Co/other-service@${'d'.repeat(40)}`;
+  const behind = message => ({ 'example-one': worker({ versions: [...secretPuts(5), version('v0', { message })] }), 'example-two': worker() });
+  assert.deepEqual(await world(t, { wrangler: several(), workers: behind(mine) }).run(), { state: 'deployed' });
+  await refusedBeforeUpload([t, { wrangler: several(), workers: behind(other), adopt: 'Lascade-Co/example-service:example-one' }], /example-one belongs to Lascade-Co\/other-service/);
+});
+
+test('a message that names no repo is walked past', async t => {
+  const versions = [version('v1', { at: 2, message: 'hotfix' }), version('v0', { message: `Lascade-Co/other-service@${'d'.repeat(40)}` })];
+  await refusedBeforeUpload([t, { workers: { 'example-service': worker({ versions }) } }], /belongs to Lascade-Co\/other-service/);
+});
+
+test('the walk for the owner stops after 100 versions', async t => {
+  const workers = puts => ({ 'example-one': worker({ versions: [...secretPuts(puts), version('v0')] }), 'example-two': worker() });
+  assert.deepEqual(await world(t, { wrangler: several(), workers: workers(99) }).run(), { state: 'deployed' });
+  await refusedBeforeUpload([t, { wrangler: several(), workers: workers(100) }], /example-one has no deploy from a repo yet/);
 });
 
 test('bindings the config still declares are fine, whatever a var\'s JSON type', async t => {
