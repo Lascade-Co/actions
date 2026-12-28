@@ -259,16 +259,17 @@ and authenticated UI checks are separate rollout steps.
 
 `.github/workflows/web-checks.yml` is a reusable workflow for a web repo's pull
 requests. It checks out the repo with its full history, installs with a frozen
-lockfile (pnpm version from `packageManager`, Node 24), and runs three scripts
-that the repo's `package.json` must define:
+lockfile (pnpm version from `packageManager`, Node 24), then:
 
-- `check:base`: the shared base code is unmodified.
-- `build:vinext`: the site builds.
-- `check:site`: a crawl of the built site passes.
+- checks that the shared folder matches its release, with
+  `scripts/shared-base/check.mjs` (see below);
+- runs the `build:vinext` script of the repo's `package.json`;
+- runs its `check:site` script, a crawl of the built site.
 
-The run has one job with a 15-minute limit. A newer run for the same pull request
-cancels the older one. A repo, here `example-app`, calls it from its own
-`.github/workflows/checks.yml`:
+The `folder` and `trailer` inputs default to `web-base` and `Web-Base-Version`;
+a repo on another base passes its own. The run has one job with a 15-minute
+limit. A newer run for the same pull request cancels the older one. A repo, here
+`example-app`, calls it from its own `.github/workflows/checks.yml`:
 
 ```yaml
 name: Checks
@@ -284,7 +285,40 @@ jobs:
 It does not:
 
 - deploy or create a Preview, or run `check:deploy`;
-- receive secrets or read Infisical, so the three scripts must work without them;
-- fetch submodules, so the three scripts must not need their content;
+- receive secrets or read Infisical, so both scripts must work without them;
+- fetch submodules, so both scripts must not need their content;
 - seal its output. Logs stay in the calling repo, so only private repos should
   call it.
+
+## Shared base releases
+
+A base repo keeps the code its sites share in one folder, with a whole number in
+`<folder>/VERSION`, starting at 1. Sites merge its `release` branch, which holds
+only that folder, the first time with `--allow-unrelated-histories`. Updates are
+merge commits, never squashed or rebased.
+
+`.github/workflows/base-release.yml` publishes that branch. On each push to
+`main` it runs `scripts/shared-base/release.mjs`: an unchanged folder releases
+nothing; a changed one needs `VERSION` to be the previous number plus one, or the
+run fails. Runs queue, so every push gets its turn. It does not run for pull
+requests or forks. The base repo, here a service base, calls it with:
+
+```yaml
+name: Release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  release:
+    uses: Lascade-Co/actions/.github/workflows/base-release.yml@main
+    with:
+      folder: service-base
+      trailer: Service-Base-Version
+```
+
+`check.mjs <folder> <trailer>` needs no access to the base repo. It looks in the
+site's own history for a commit with the trailer `<trailer>: <VERSION>` whose
+tree holds only the folder, and compares that folder with the one in `HEAD`. It
+fails on an edited file, a squashed update and a shallow clone.

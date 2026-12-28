@@ -1,0 +1,67 @@
+name: Base Release
+
+# A base repo calls this on pushes to main. It commits the shared folder, and
+# nothing else, to the `release` branch with the caller's own token. It runs in
+# the caller's repo, so it is not sealed. See docs/vinext-deployment.md.
+on:
+  workflow_call:
+    inputs:
+      folder:
+        description: Shared folder of the base repo, such as web-base
+        required: true
+        type: string
+      trailer:
+        description: Commit trailer that carries the release number, such as Web-Base-Version
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' && !github.event.repository.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Every push gets its turn: a dropped run would leave a version gap.
+    concurrency:
+      group: base-release
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Check out the base repo
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Download the release script at this workflow's commit
+        env:
+          CONTROL_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-connrefused --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/release.tmp" \
+            "https://raw.githubusercontent.com/Lascade-Co/actions/${CONTROL_SHA:?}/scripts/shared-base/release.mjs"
+          test -s "$RUNNER_TEMP/release.tmp"
+          mv "$RUNNER_TEMP/release.tmp" "$RUNNER_TEMP/release.mjs"
+
+      - name: Commit the next release
+        env:
+          FOLDER: ${{ inputs.folder }}
+          TRAILER: ${{ inputs.trailer }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: node "$RUNNER_TEMP/release.mjs" "$FOLDER" "$TRAILER"
+
+      # No force: a release that is not a child of the published one is refused.
+      - name: Publish the release branch
+        run: git push origin refs/heads/release:refs/heads/release

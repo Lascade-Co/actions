@@ -4,6 +4,17 @@ name: Web Checks
 # the caller's repo, so it is not sealed. See docs/vinext-deployment.md.
 on:
   workflow_call:
+    inputs:
+      folder:
+        description: Shared folder that must match its release
+        required: false
+        default: web-base
+        type: string
+      trailer:
+        description: Commit trailer that carries the release number
+        required: false
+        default: Web-Base-Version
+        type: string
 
 permissions:
   contents: read
@@ -13,10 +24,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
-      group: web-checks-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: true
+      group: web-checks-${{ github.workflow }}-${{ inputs.folder }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
-      # Full history: check:base reads it. Submodules are not fetched.
+      # Full history: the shared folder check reads it. Submodules are not fetched.
       - name: Check out the calling repository
         uses: actions/checkout@v7
         with:
@@ -39,8 +50,21 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Download the shared folder check at this workflow's commit
+        env:
+          CONTROL_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-connrefused --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/check.tmp" \
+            "https://raw.githubusercontent.com/Lascade-Co/actions/${CONTROL_SHA:?}/scripts/shared-base/check.mjs"
+          test -s "$RUNNER_TEMP/check.tmp"
+          mv "$RUNNER_TEMP/check.tmp" "$RUNNER_TEMP/check.mjs"
+
       - name: Check the shared base
-        run: pnpm run check:base
+        env:
+          FOLDER: ${{ inputs.folder }}
+          TRAILER: ${{ inputs.trailer }}
+        run: node "$RUNNER_TEMP/check.mjs" "$FOLDER" "$TRAILER"
 
       - name: Build
         run: pnpm run build:vinext
