@@ -23,7 +23,9 @@ Only `main` deploys. There are no previews and no `dev` or staging deploys.
 - `workers_dev` and `preview_urls` are `false`. All Workers use one `account_id`,
   which must be the runner's `CLOUDFLARE_ACCOUNT_ID`.
 - Every binding names its resource (`id`, `bucket_name`, `database_id`,
-  `service`, `queue` and so on), so Wrangler never creates one.
+  `service`, `queue` and so on). One without is refused, as Wrangler could create
+  a resource for it. Create buckets and queues first: what Wrangler does with a
+  name that does not exist is untested.
 - The Worker already exists, and an admin has added it to the deploy token.
 
 A request names only the repo and the commit, plus `project_slug`. Call it with

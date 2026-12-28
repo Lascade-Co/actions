@@ -82,9 +82,13 @@ async function currentState(plan, deployment, cloudflare) {
   const active = await activeVersions(plan, deployment, cloudflare);
   const listed = await cloudflare(`${workerPath(plan, deployment.worker)}/secrets`);
   assert(Array.isArray(listed), 'Unexpected answer from Cloudflare');
-  const latest = newest(await listVersions(cloudflare, workerPath(plan, deployment.worker)));
-  const ids = [...new Set([latest?.id, ...active.map(version => version.version_id)].filter(Boolean))];
-  const versions = await Promise.all(ids.map(id => versionDetail(plan, deployment, id, cloudflare)));
+  const history = await listVersions(cloudflare, workerPath(plan, deployment.worker));
+  const ids = [...new Set([newest(history)?.id, ...active.map(version => version.version_id)].filter(Boolean))];
+  const versions = await Promise.all(ids.map(async id => {
+    const detail = await versionDetail(plan, deployment, id, cloudflare);
+    // The list is known to carry annotations (tags are read from it).
+    return { ...detail, annotations: { ...detail.annotations, ...history.find(version => version.id === id)?.annotations } };
+  }));
   return { active, versions, latest: versions[0], listed: listed.map(secret => secret.name), schedules: await schedulesOf(plan, deployment, cloudflare) };
 }
 
@@ -143,11 +147,12 @@ export async function verify({ before, after, deployment }) {
 const tagged = async (plan, deployment, tag, cloudflare) =>
   (await listVersions(cloudflare, workerPath(plan, deployment.worker))).find(version => version.annotations?.['workers/tag'] === tag)?.id;
 
-// Where the Worker whose upload or check failed ended up.
-async function outcome(plan, deployment, tag, cloudflare) {
+// Where the Worker whose upload or check failed ended up. `ran` says Wrangler
+// reported success.
+async function outcome(plan, deployment, tag, cloudflare, ran) {
   try {
     const uploaded = await tagged(plan, deployment, tag, cloudflare);
-    if (!uploaded) return 'Not deployed';
+    if (!uploaded) return ran ? 'State unknown' : 'Not deployed';
     const active = await activeVersions(plan, deployment, cloudflare);
     return active.some(version => version.version_id === uploaded) ? 'Live but failed checks' : 'Uploaded but not serving';
   } catch {
@@ -155,20 +160,33 @@ async function outcome(plan, deployment, tag, cloudflare) {
   }
 }
 
-// Cloudflare can lag a few seconds behind an upload. A 4xx will not change by
-// asking again.
-async function confirm(plan, deployment, uploaded, secrets, cloudflare, pause) {
+// Cloudflare can lag a few seconds behind an upload, so a failed check or a 5xx
+// is tried again. Nothing else is.
+async function confirm(plan, deployment, tag, secrets, cloudflare, pause) {
+  const attempts = 6;
+  let uploaded;
   for (let attempt = 1; ; attempt++) {
+    let after;
     try {
-      const after = {
-        uploaded,
-        versions: await activeVersions(plan, deployment, cloudflare),
-        secrets: uploaded ? secretsOf(await versionDetail(plan, deployment, uploaded, cloudflare)) : [],
-        schedules: await schedulesOf(plan, deployment, cloudflare),
-      };
+      uploaded ??= await tagged(plan, deployment, tag, cloudflare);
+      if (uploaded) {
+        after = {
+          uploaded,
+          versions: await activeVersions(plan, deployment, cloudflare),
+          secrets: secretsOf(await versionDetail(plan, deployment, uploaded, cloudflare)),
+          schedules: await schedulesOf(plan, deployment, cloudflare),
+        };
+      }
+    } catch (error) {
+      if (attempt === attempts || !/^API request failed \(5/.test(error.message)) throw error;
+      await pause(2000);
+      continue;
+    }
+    try {
+      assert(after, `The uploaded version of ${deployment.worker} was not found`);
       return await verify({ before: { secrets }, after, deployment });
     } catch (error) {
-      if (attempt === 5 || /^API request failed \(4/.test(error.message)) throw error;
+      if (attempt === attempts) throw error;
       await pause(2000);
     }
   }
@@ -212,6 +230,7 @@ export async function deploy(plan, wrangler, { bundleRoot, secretsFile, wrangler
     };
     for (const [index, deployment] of plan.deployments.entries()) {
       const tag = `svc-${plan.sha.slice(0, 12)}-${randomUUID()}`;
+      let ran = false;
       try {
         // Wrangler reads .env files beside its config, so this folder holds only what is written here.
         const directory = join(work, String(index));
@@ -228,15 +247,11 @@ export async function deploy(plan, wrangler, { bundleRoot, secretsFile, wrangler
         // --strict: stop instead of overriding changes made outside Wrangler.
         execute(process.execPath, [wranglerBin, 'deploy', '--config', 'wrangler.json', '--no-bundle', '--strict', '--tag', tag,
           '--message', `${plan.repo}@${plan.sha}`, ...(secretsPath ? ['--secrets-file', secretsPath] : [])], { cwd: directory, env: childEnv });
-        let uploaded;
-        for (let attempt = 0; attempt < 6 && !uploaded; attempt++) {
-          if (attempt) await pause(2000);
-          uploaded = await tagged(plan, deployment, tag, cloudflare);
-        }
-        await confirm(plan, deployment, uploaded, [...new Set([...secretsBefore[index], ...names])], cloudflare, pause);
+        ran = true;
+        await confirm(plan, deployment, tag, [...new Set([...secretsBefore[index], ...names])], cloudflare, pause);
         results[deployment.worker] = 'Live';
       } catch (error) {
-        results[deployment.worker] = await outcome(plan, deployment, tag, cloudflare);
+        results[deployment.worker] = await outcome(plan, deployment, tag, cloudflare, ran);
         for (const later of plan.deployments.slice(index + 1)) results[later.worker] = 'Not deployed';
         const summary = Object.entries(Object.groupBy(Object.keys(results), worker => results[worker]))
           .map(([state, workers]) => `${state}: ${workers.join(', ')}.`).join(' ');

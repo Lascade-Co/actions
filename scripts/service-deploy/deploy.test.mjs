@@ -20,7 +20,7 @@ const secretsOf = record => record.versions.find(v => v.id === record.active).re
 const worker = ({ versions = [version('v0')], active = versions[0].id, schedules = [], listed, percentages } = {}) => ({ versions, active, schedules, listed, percentages });
 
 // One record per Worker; `upload` changes it the way a successful `wrangler deploy` would.
-function world(t, { wrangler = single(), workers, upload, head = sha, secrets, adopt, accountId = account, bundler = fakeBundler(), fault } = {}) {
+function world(t, { wrangler = single(), workers, upload, head = sha, secrets, adopt, bareDetail = false, accountId = account, bundler = fakeBundler(), fault } = {}) {
   const box = scratch(t);
   box.write('app/wrangler.jsonc', '{}');
   box.write('app/public/index.html', 'hi');
@@ -41,7 +41,10 @@ function world(t, { wrangler = single(), workers, upload, head = sha, secrets, a
     }
     if (what === 'secrets') return (record.listed ?? secretsOf(record)).map(secret => ({ name: secret, type: 'secret_text' }));
     if (what === 'schedules') return { schedules: record.schedules.map(cron => ({ cron })) };
-    if (id) return record.versions.find(v => v.id === id);
+    if (id) {
+      const { annotations, ...detail } = record.versions.find(v => v.id === id);
+      return bareDetail ? detail : { ...detail, annotations };
+    }
     return { items: path.endsWith('&page=1') ? record.versions.map(({ resources, ...item }) => item) : [] };
   };
   const execute = (command, args, options) => {
@@ -205,6 +208,20 @@ test('a Worker that another repo deployed is refused, whether that is the latest
   }
 });
 
+test('the owner is found when only the version list carries the message', async t => {
+  const workers = { 'example-service': worker({ versions: [version('v0', { message: other })] }) };
+  await refusedBeforeUpload([t, { workers, bareDetail: true }], /belongs to Lascade-Co\/other-service/);
+});
+
+test('an upload that cannot be found afterwards says so, and nothing about secrets', async t => {
+  const made = world(t, { upload: () => {} });
+  await assert.rejects(made.run(), error => {
+    assert.match(error.message, /State unknown: example-service\..*uploaded version of example-service was not found/s);
+    assert.doesNotMatch(error.message, /secret/);
+    return true;
+  });
+});
+
 test('a Vinext style message names its repo too', async t => {
   await refusedBeforeUpload([t, { workers: { 'example-service': worker({ versions: [version('v0', { message: `${other} (main)` })] }) } }], /belongs to Lascade-Co\/other-service/);
 });
@@ -336,6 +353,12 @@ test('the final read is retried for a short while, but not after a 4xx', async t
   };
   assert.deepEqual(await world(t, { fault: failing(503) }).run(), { state: 'deployed' });
   await assert.rejects(world(t, { fault: failing(403) }).run(), /API request failed \(403\)/);
+  // Anything that is neither a failed check nor a 5xx is not asked again.
+  let timeouts = 0;
+  const hang = (path, uploaded) => {
+    if (uploaded && path.endsWith('/schedules') && timeouts++ === 0) throw new Error('The operation was aborted due to timeout');
+  };
+  await assert.rejects(world(t, { fault: hang }).run(), /aborted due to timeout/);
   let stale;
   const late = world(t, {
     upload: (name, record, apply) => { apply(); stale = 2; record.fresh = record.active; },
