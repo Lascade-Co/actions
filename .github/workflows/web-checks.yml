@@ -15,6 +15,21 @@ on:
         required: false
         default: Web-Base-Version
         type: string
+      build:
+        description: Run the build:vinext script
+        required: false
+        default: true
+        type: boolean
+      crawl:
+        description: Run the check:site script on the built site; needs build
+        required: false
+        default: true
+        type: boolean
+      check_deploy:
+        description: Run the check:deploy script, before the build
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -69,8 +84,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Run the deploy checks
+        if: inputs.check_deploy
+        run: pnpm run check:deploy
+
       - name: Build
+        if: inputs.build
         run: pnpm run build:vinext
 
       - name: Check the built site
+        if: inputs.build && inputs.crawl
         run: pnpm run check:site

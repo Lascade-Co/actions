@@ -267,6 +267,17 @@ lockfile (pnpm version from `packageManager`, Node 24), then:
 - runs the `build:vinext` script of the repo's `package.json`;
 - runs its `check:site` script, a crawl of the built site.
 
+Three boolean inputs choose the scripts:
+
+| Input | Default | Script |
+| --- | --- | --- |
+| `check_deploy` | `false` | `check:deploy`, before the build |
+| `build` | `true` | `build:vinext` |
+| `crawl` | `true` | `check:site`; runs only when `build` is on |
+
+Services use the same workflow with the Vinext build and crawl off; see
+[service-deployment.md](service-deployment.md#pull-request-checks).
+
 The `folder` and `trailer` inputs default to `web-base` and `Web-Base-Version`;
 a repo on another base passes its own. The run has one job with a 15-minute
 limit. A newer run for the same pull request cancels the older one. A repo, here
@@ -285,9 +296,9 @@ jobs:
 
 It does not:
 
-- deploy or create a Preview, or run `check:deploy`;
-- receive secrets or read Infisical, so both scripts must work without them;
-- fetch submodules, so both scripts must not need their content;
+- deploy or create a Preview;
+- receive secrets or read Infisical, so the scripts must work without them;
+- fetch submodules, so the scripts must not need their content;
 - seal its output. Logs stay in the calling repo, so only private repos should
   call it.
 

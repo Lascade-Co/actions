@@ -53,6 +53,31 @@ once by hand with the new message.
 Accepted: `project_slug` and shared resources (queues, D1, KV, services) are not
 tied to a repo.
 
+## Pull request checks
+
+A service calls the shared
+[`web-checks.yml`](vinext-deployment.md#pull-request-checks) from its own
+`.github/workflows/checks.yml`. It checks that `service-base/` matches its
+release, installs with a frozen lockfile and runs `check:deploy`, without
+secrets:
+
+```yaml
+name: Checks
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  checks:
+    uses: Lascade-Co/actions/.github/workflows/web-checks.yml@main
+    with:
+      folder: service-base
+      trailer: Service-Base-Version
+      build: false
+      crawl: false
+      check_deploy: true
+```
+
 ## What the config may hold
 
 Anything else is refused by name.
