@@ -1,0 +1,20 @@
+# Copy into the service's .github/workflows/deploy.yml after its Worker exists
+# and CENTRAL_DISPATCH_TOKEN is set. See docs/service-deployment.md in actions.
+name: Deploy service
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    uses: Lascade-Co/actions/.github/workflows/service-deploy-trigger.yml@main
+    # Only for a service that keeps its values in Infisical:
+    # with:
+    #   project_slug: your-infisical-project-slug
+    secrets:
+      central_dispatch_token: ${{ secrets.CENTRAL_DISPATCH_TOKEN }}
