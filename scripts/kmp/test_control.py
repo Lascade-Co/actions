@@ -124,5 +124,38 @@ class LintGateTests(unittest.TestCase):
             out.assert_called_once_with({'pushed':'false'})
 
 
+class AngleTests(unittest.TestCase):
+    def write(self, root, text):
+        (root/'shared').mkdir(exist_ok=True)
+        (root/'shared/build.gradle.kts').write_text(text)
+
+    def test_angle_is_optional_but_a_declared_pin_must_be_a_full_commit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); previous = Path.cwd(); os.chdir(root)
+            try:
+                self.assertEqual(control.angle_revision(), '')
+                self.write(root, 'plugins { kotlin("multiplatform") }\n')
+                self.assertEqual(control.angle_revision(), '')
+                self.write(root, 'val angleRevision = "' + 'a'*40 + '"\n')
+                self.assertEqual(control.angle_revision(), 'a'*40)
+                self.write(root, 'val angleRevision = "main"\n')
+                with self.assertRaisesRegex(ValueError, 'ANGLE'):
+                    control.angle_revision()
+            finally:
+                os.chdir(previous)
+
+    def test_metadata_without_angle(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); previous = Path.cwd(); os.chdir(root)
+            try:
+                (root/'gradle').mkdir()
+                (root/'gradle/libs.versions.toml').write_text('[versions]\nkotlin = "2.3.0"\n')
+                (root/'gradle.properties').write_text('VERSION=1.0.0\nVERSION_CODE=1\n')
+                self.assertEqual(control.metadata('9'), {'version': '1.0.0', 'build_number': '1.9',
+                                                        'kotlin_version': '2.3.0', 'angle_revision': ''})
+            finally:
+                os.chdir(previous)
+
+
 if __name__ == '__main__':
     unittest.main()

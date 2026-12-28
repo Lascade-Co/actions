@@ -29,8 +29,12 @@ def git(path, *args):
     return subprocess.check_output(['git', '-C', str(path), *args], text=True, stderr=subprocess.DEVNULL).strip()
 
 
+TA = 'Lascade-Co/travel-animator'
+TOOLBOX = 'Lascade-Co/toolbox'
+
+
 class Dispatch(unittest.TestCase):
-    payload = dict(repo=release.SOURCE_REPO, branch='main', sha='a'*40, project_slug='travelanimator')
+    payload = dict(repo=TA, branch='main', sha='a'*40, project_slug='travelanimator')
 
     def test_main_sha_pinned(self):
         calls=[]
@@ -48,6 +52,26 @@ class Dispatch(unittest.TestCase):
     def test_repo_check_goes_through_the_app_registry(self):
         with patch.object(release.apps,'load_app',side_effect=SystemExit('not registered')),self.assertRaisesRegex(ValueError,'registered'):
             release.validate(self.payload,'Lascade-Co/actions')
+
+    def test_registered_kmp_repos_release_with_their_own_project(self):
+        toolbox = dict(repo=TOOLBOX, branch='main', sha='a'*40, project_slug='toolbox-x-wl-6')
+        values = release.validate(toolbox, 'Lascade-Co/actions')
+        self.assertEqual((values['repo'], values['project_slug']), (TOOLBOX, 'toolbox-x-wl-6'))
+        self.assertEqual(values['native_symbols'], 'false')
+        self.assertEqual(values['ios_prod_profiles'], 'IOS_PROD_PROFILE_APP_BASE64')
+        ta = release.validate(self.payload, 'Lascade-Co/actions')
+        self.assertEqual(ta['native_symbols'], 'true')
+        self.assertEqual(ta['ios_prod_profiles'].split(), [f'IOS_PROD_PROFILE_{t}_BASE64' for t in ('APP','SHARE','NSE','WIDGET')])
+
+    def test_a_payload_cannot_borrow_another_apps_project(self):
+        for change in ({'repo':TOOLBOX}, {'repo':TOOLBOX,'project_slug':'travelanimator'}):
+            with self.subTest(change=change),self.assertRaisesRegex(ValueError,'project'):
+                release.validate(dict(self.payload,**change),'Lascade-Co/actions')
+
+    def test_registered_app_without_kmp_release_cannot_release(self):
+        payload = dict(repo='Lascade-Co/TreasureHunch', branch='main', sha='a'*40, project_slug='treasurehunch')
+        with self.assertRaisesRegex(ValueError,'kmp_release'):
+            release.validate(payload,'Lascade-Co/actions')
 
     def test_stale_dispatch_fails_before_source_runs(self):
         with self.assertRaisesRegex(ValueError,'stale'):
@@ -116,11 +140,26 @@ class Assets(unittest.TestCase):
             (folder/'extra.apk').unlink();(folder/'mapping.txt').write_bytes(b'')
             with self.assertRaisesRegex(ValueError,'mapping'):release.release_assets(folder)
 
+    def test_apps_without_native_symbols_release_five_assets(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder=Path(temp);self.fixture(folder);(folder/'native-debug-symbols.zip').unlink()
+            self.assertEqual(len(release.release_assets(folder,native_symbols=False)),5)
+            with self.assertRaisesRegex(ValueError,'native-debug-symbols'):release.release_assets(folder)
+            self.assertFalse(release.native_symbols(TOOLBOX))
+            self.assertTrue(release.native_symbols(TA))
+
+    def test_publish_refuses_repos_not_registered_for_release(self):
+        with tempfile.TemporaryDirectory() as temp,patch.object(release.subprocess,'run') as run:
+            folder=Path(temp);self.fixture(folder);notes=folder/'notes';notes.write_text('Notes')
+            for repo in ('Lascade-Co/TreasureHunch','attacker/repo'):
+                with self.subTest(repo=repo),self.assertRaises(ValueError):release.publish(repo,'v5.0.9',folder,str(notes))
+            run.assert_not_called()
+
     def test_release_published_only_after_all_assets_uploaded(self):
         with tempfile.TemporaryDirectory() as temp,patch.object(release.subprocess,'run') as run:
             folder=Path(temp);self.fixture(folder);notes=folder/'notes';notes.write_text('Fixed route export.')
             run.return_value=subprocess.CompletedProcess([],1,'')
-            release.publish(release.SOURCE_REPO,'v5.0.9',folder,str(notes))
+            release.publish(TA,'v5.0.9',folder,str(notes))
             commands=[call.args[0] for call in run.call_args_list]
             self.assertIn('--draft',commands[1]);self.assertEqual(commands[2][2],'upload')
             self.assertEqual(commands[3][2],'edit');self.assertIn('--draft=false',commands[3])
@@ -130,7 +169,7 @@ class Assets(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp,patch.object(release.subprocess,'run') as run:
             folder=Path(temp);self.fixture(folder);notes=folder/'notes';notes.write_text('Notes')
             run.return_value=subprocess.CompletedProcess([],0,json.dumps({'isDraft':False}))
-            with self.assertRaisesRegex(ValueError,'already published'):release.publish(release.SOURCE_REPO,'v5.0.9',folder,str(notes))
+            with self.assertRaisesRegex(ValueError,'already published'):release.publish(TA,'v5.0.9',folder,str(notes))
             self.assertEqual(run.call_count,1)
 
     def test_signing_inputs_private_and_use_correct_release_paths(self):
