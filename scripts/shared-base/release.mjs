@@ -16,6 +16,29 @@ if (extra.length || !/^[a-z][a-z0-9-]*$/.test(folder ?? '') || !/^[A-Za-z][A-Za-
   fail('Usage: node release.mjs <folder> <trailer>');
 }
 
+if (git('rev-parse', '--is-shallow-repository') === 'true') {
+  fail('This is a shallow clone, so the release history is incomplete. Check out with fetch-depth: 0 (or run git fetch --unshallow).');
+}
+
+// Sites get these bytes as they are, so a CRLF file would reach every one of them.
+function crlfFiles() {
+  try {
+    // -I skips binary files. git grep exits 1 when nothing matches.
+    return git('grep', '-I', '-l', '-z', '--basic-regexp', '-e', '\r$', 'HEAD', '--', folder)
+      .split('\0')
+      .filter(Boolean)
+      .map((match) => match.slice('HEAD:'.length));
+  } catch (error) {
+    if (error.status === 1) return [];
+    throw error;
+  }
+}
+
+const crlf = crlfFiles();
+if (crlf.length) {
+  fail(`These files have CRLF line endings. Convert them to LF:\n${crlf.map((file) => `  ${file}`).join('\n')}`);
+}
+
 function commitAt(ref) {
   try {
     return git('rev-parse', '--verify', '--quiet', `${ref}^{commit}`);

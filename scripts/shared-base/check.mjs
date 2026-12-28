@@ -38,6 +38,15 @@ const releases = git('log', '--format=%H', '--extended-regexp', `--grep=^${trail
   });
 
 if (!releases.length) {
+  if (!git('log', '-1', '--format=%H', '--extended-regexp', `--grep=^${trailer}: [0-9]+$`, 'HEAD')) {
+    fail(
+      `No commit here has a "${trailer}:" trailer, so the base's release branch was never merged.\n` +
+        `A site made from the template merges it once:\n` +
+        `  git fetch <base repo URL> release\n` +
+        `  git merge --allow-unrelated-histories FETCH_HEAD\n` +
+        `If files conflict, take the release's side. Use a merge commit, never a squash.`,
+    );
+  }
   fail(
     `No release commit for "${trailer}: ${version}" in this history.\n` +
       `The update was probably squashed or rebased: merge the base's release branch with a merge commit.\n` +
@@ -53,7 +62,9 @@ if (!releases.some((commit) => git('rev-parse', `${commit}:${folder}`) === head)
   fail(
     `${folder}/ differs from release ${version}:\n` +
       files.map((file) => `  ${folder}/${file}`).join('\n') +
-      '\nUndo these changes here and make them in the base repo instead.',
+      '\nUndo these changes here and make them in the base repo instead. To restore the released folder:\n' +
+      `  git restore --source=${releases[0]} --staged --worktree -- ${folder}\n` +
+      'Then commit.',
   );
 }
 

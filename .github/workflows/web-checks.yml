@@ -47,10 +47,9 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
+      # Skipped in a base repo (a template): its main never holds a release commit.
       - name: Download the shared folder check at this workflow's commit
+        if: github.event.repository.is_template != true
         env:
           CONTROL_SHA: ${{ job.workflow_sha }}
         run: |
@@ -61,10 +60,14 @@ jobs:
           mv "$RUNNER_TEMP/check.tmp" "$RUNNER_TEMP/check.mjs"
 
       - name: Check the shared base
+        if: github.event.repository.is_template != true
         env:
           FOLDER: ${{ inputs.folder }}
           TRAILER: ${{ inputs.trailer }}
         run: node "$RUNNER_TEMP/check.mjs" "$FOLDER" "$TRAILER"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
       - name: Build
         run: pnpm run build:vinext

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { sandbox } from './repo.test-helpers.mjs';
 
@@ -104,6 +104,42 @@ test('two releases, one deleting a file, merge cleanly and leave the site alone'
   assert.equal(readFileSync(join(site.dir, 'package.json'), 'utf8'), '{"name":"example-app"}\n');
   assert.equal(readFileSync(join(site.dir, 'app/page.txt'), 'utf8'), 'home\n');
   ok(site.script('check.mjs', ...ARGS));
+});
+
+test('a shallow clone is refused', (t) => {
+  const box = sandbox(t);
+  const base = newBase(box);
+  base.commit({ 'package.json': '{"private":true}\n' });
+  const shallow = box.clone(base, 'runner', '--depth', '1');
+  const result = release(shallow);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /shallow/);
+  assert.equal(shallow.git('branch', '--list', 'release'), '');
+});
+
+test('text files with CRLF line endings are refused and named; binary files are not', (t) => {
+  const base = newBase(sandbox(t));
+  base.commit({ 'web-base/image.bin': '\0\r\n' });
+  ok(release(base));
+
+  base.commit({ 'web-base/VERSION': '2\n', 'web-base/a.txt': 'one\r\n', 'web-base/sub dir/c.txt': 'x\ny\r\n' });
+  const result = release(base);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /CRLF/);
+  assert.match(result.stderr, /^  web-base\/a\.txt$/m);
+  assert.match(result.stderr, /^  web-base\/sub dir\/c\.txt$/m);
+  assert.doesNotMatch(result.stderr, /image\.bin/);
+});
+
+test('a file mode change and a new symlink are released', (t) => {
+  const base = newBase(sandbox(t));
+  ok(release(base));
+  chmodSync(join(base.dir, 'web-base/a.txt'), 0o755);
+  symlinkSync('a.txt', join(base.dir, 'web-base/link'));
+  base.commit({ 'web-base/VERSION': '2\n' });
+  ok(release(base));
+  assert.match(base.git('ls-tree', 'release:web-base', 'a.txt'), /^100755 /);
+  assert.match(base.git('ls-tree', 'release:web-base', 'link'), /^120000 /);
 });
 
 test('bad arguments are refused before git runs', (t) => {

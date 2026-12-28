@@ -20,12 +20,16 @@ permissions:
 
 jobs:
   release:
+    # Only a base repo, which is a template, releases. A site made from one may
+    # inherit the caller, and does nothing here.
     if: >-
+      github.event.repository.is_template == true &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == 'refs/heads/main' && !github.event.repository.fork
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Every push gets its turn: a dropped run would leave a version gap.
+    # Every push gets its turn: a dropped run would leave a version gap. Queue
+    # order is not guaranteed; a run that fails for that is re-run in version order.
     concurrency:
       group: base-release
       cancel-in-progress: false

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execSync } from 'node:child_process';
+import { chmodSync, rmSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { sandbox } from './repo.test-helpers.mjs';
 
 const WEB = ['web-base', 'Web-Base-Version'];
@@ -66,12 +69,51 @@ test('fails after an edit and names the files', (t) => {
     /web-base\/a\.txt/, /web-base\/b\.txt/, /web-base\/new\.txt/, /Undo/);
 });
 
+test('the restore command it prints brings the folder back', (t) => {
+  const { site } = joined(t);
+  site.commit({ 'web-base/a.txt': 'edited\n', 'web-base/b.txt': null, 'web-base/new.txt': 'new\n' });
+  const { stderr } = site.script('check.mjs', ...WEB);
+  const command = stderr.split('\n').map((line) => line.trim()).find((line) => line.startsWith('git restore '));
+  assert.ok(command, stderr);
+  execSync(command, { cwd: site.dir });
+  site.git('commit', '-q', '-m', 'restore');
+  ok(site.script('check.mjs', ...WEB));
+});
+
+test('a file mode change is a difference', (t) => {
+  const { site } = joined(t);
+  chmodSync(join(site.dir, 'web-base/a.txt'), 0o755);
+  site.commit({});
+  fails(site.script('check.mjs', ...WEB), /web-base\/a\.txt/);
+});
+
+test('a file replaced by a symlink with the same content is a difference', (t) => {
+  const { site } = joined(t);
+  site.commit({ 'copy.txt': 'one\n' });
+  rmSync(join(site.dir, 'web-base/a.txt'));
+  symlinkSync('../copy.txt', join(site.dir, 'web-base/a.txt'));
+  site.commit({});
+  fails(site.script('check.mjs', ...WEB), /web-base\/a\.txt/);
+});
+
+test('a site fresh from the template is told to merge the release branch once', (t) => {
+  const box = sandbox(t);
+  const base = newBase(box);
+  const site = box.repo('example-app');
+  site.commit({ 'web-base/VERSION': '1\n', 'web-base/a.txt': 'one\n', 'web-base/b.txt': 'bee\n' }, 'Initial commit');
+  const result = site.script('check.mjs', ...WEB);
+  fails(result, /No commit here has a "Web-Base-Version:" trailer/, /release branch/, /--allow-unrelated-histories/);
+  assert.doesNotMatch(result.stderr, /probably squashed/);
+  merge(site, base, '--allow-unrelated-histories');
+  ok(site.script('check.mjs', ...WEB));
+});
+
 test('fails after a squashed update', (t) => {
   const { base, site } = joined(t);
   publish(base, 'web-base', 'Web-Base-Version', 2);
   merge(site, base, '--squash');
   site.git('commit', '-q', '-m', 'update');
-  fails(site.script('check.mjs', ...WEB), /No release commit/, /squash/);
+  fails(site.script('check.mjs', ...WEB), /No release commit/, /probably squashed/);
 });
 
 test('a squash commit that repeats the trailer is not a release', (t) => {
