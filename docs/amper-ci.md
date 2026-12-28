@@ -139,15 +139,21 @@ in `~/.m2`), `~/.konan/dependencies`, and `$RUNNER_TEMP/dd/SourcePackages` (reso
 `-derivedDataPath "$RUNNER_TEMP/dd"`). These hold third-party downloads only, never project build output.
 
 **Self-hosted Mac.** GitHub's `xcode-27` runners are sometimes unavailable, and the job is cancelled after 15 minutes.
-The repo variable `AMPER_IOS_RUNNER` moves youme's `ios-build` to our own Mac; every other app stays on GitHub's:
+`AMPER_IOS_RUNNER` in Infisical `common` (environment `dev`, folder `/Actions`), which syncs to this repo's `production`
+environment secrets, moves youme's `ios-build` to our own Mac; every other app stays on GitHub's:
 
-- Use the Mac: `gh variable set AMPER_IOS_RUNNER -R Lascade-Co/actions -b amper-ios`
-- Go back: `gh variable delete AMPER_IOS_RUNNER -R Lascade-Co/actions`. Do this when the Mac is off: jobs wait in the queue
-  instead of falling back. After a restart, someone must unlock FileVault before the runner starts.
+- Use the Mac: set it to `amper-ios`.
+- Go back: set any other value. Do this when the Mac is off: jobs wait in the queue instead of falling back. After a
+  restart, someone must unlock FileVault before the runner starts.
 
-`scripts/ios/setup_mac_runner.sh` sets the Mac up (`install`, `check`, `xcode`, `remove`). The runner is registered to this
-repo only, as the non-admin `ci-runner` account with the single label `amper-ios`. `setup-xcode` cannot use `sudo` there,
-so the runner's own `DEVELOPER_DIR` selects Xcode. `amper-release` stays on GitHub's runners.
+`prepare` reads it, so a change needs a new run or "Re-run all jobs"; "Re-run failed jobs" keeps the old choice.
+
+The Mac was set up once by hand. The runner is registered to this repo only, with the single label `amper-ios`, and runs as
+the LaunchDaemon `com.lascade.ci-runner` under the non-admin `ci-runner` account; its log is
+`/Users/ci-runner/Library/Logs/runner.log`. `setup-xcode` cannot use `sudo` there, so `DEVELOPER_DIR` in the runner's `.env`
+selects Xcode: change it when the workflow's Xcode version changes. The job-started hook
+`/usr/local/ci-runner/job-started.sh` clears signing files left by a killed job and keeps an empty default keychain, which
+`security cms` needs to read profiles. `amper-release` stays on GitHub's runners.
 Unlike a GitHub runner, this Mac is not wiped between jobs: code from one build can leave something behind that reads the
 next job's secrets, including the CI App key. The build also uploads dSYMs to
 Crashlytics (Google) from the Mac's own network. So `runs-on` names each allowed source repo; add one only after
