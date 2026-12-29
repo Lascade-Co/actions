@@ -14,13 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = sorted((ROOT / '.github' / 'workflows').glob('*.yml'))
 
 # (workflow, job): why it may still use a cache.
-BUNDLES = 'release restores the GHCR dependency bundle, which app builds can publish'
 DEBUG = 'accepted: debug builds may read what other debug builds cached; nothing released reads it'
 ALLOWED = {
-    ('amper-release.yml', 'android'): BUNDLES,
-    ('amper-release.yml', 'ios-build'): BUNDLES,
-    ('kmp-build-release.yml', 'android'): BUNDLES,
-    ('kmp-build-release.yml', 'ios-build'): BUNDLES,
     ('amper-debug.yml', 'android'): DEBUG,
     ('amper-debug.yml', 'ios-build'): DEBUG,
     ('android-build-debug.yml', 'build'): DEBUG,
@@ -49,8 +44,8 @@ def cache_use(step):
     if action == 'actions/cache' or action.startswith('actions/cache/'):
         return 'actions/cache'
     if action.endswith('actions/gh-bundle-cache'):
-        # Publishing alone reads nothing.
-        return None if given.get('mode') == 'publish' else 'restores a GHCR dependency bundle'
+        # `publish` only writes, and `check` only asks whether a tag exists.
+        return None if given.get('mode') in ('publish', 'check') else 'restores a GHCR dependency bundle'
     if action == 'actions/setup-node' and (given.get('cache') or not off(given.get('package-manager-cache'))):
         return 'setup-node caches unless package-manager-cache is false and there is no cache'
     if action in ('actions/setup-java', 'actions/setup-python') and given.get('cache'):
@@ -127,6 +122,7 @@ def test_the_rule_sees_each_kind_of_cache(step):
 @pytest.mark.parametrize('step', [
     {'run': 'make'},
     {'uses': './control/actions/gh-bundle-cache', 'with': {'mode': 'publish'}},
+    {'uses': './control/actions/gh-bundle-cache', 'with': {'mode': 'check'}},
     {'uses': 'actions/setup-node@v7', 'with': {'package-manager-cache': False}},
     {'uses': 'actions/setup-java@v5', 'with': {'distribution': 'temurin'}},
     {'uses': 'gradle/actions/setup-gradle@v6', 'with': {'cache-disabled': True}},

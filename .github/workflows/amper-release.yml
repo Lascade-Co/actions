@@ -252,10 +252,10 @@ jobs:
         if: ${{ steps.firebase.outputs.app_id == '' }}
       # Release-only bundle names (and their own latest). Only this workflow, which runs on main, publishes bundles;
       # amper-debug (PR code) restores these read-only and publishes nothing. A miss cold-starts.
-      - name: Restore Kotlin toolchain OCI bundle
+      - name: Check for the Kotlin toolchain OCI bundle
         uses: ./control/actions/gh-bundle-cache
         with:
-          mode: restore
+          mode: check
           name: ${{ format('{0}-{1}-{2}-{3}', needs.prepare.outputs.name, runner.os, runner.arch, 'kotlin-release') }}
           key: ${{ needs.prepare.outputs.deps_key }}
           fallback-key: latest
@@ -512,20 +512,20 @@ jobs:
           profiles: ${{ steps.extension.outputs.profiles }}
       # Release-only bundle names (and their own latest). Only this workflow, which runs on main, publishes bundles;
       # amper-debug (PR code) restores these read-only and publishes nothing. A miss cold-starts.
-      - name: Restore Kotlin toolchain OCI bundle
+      - name: Check for the Kotlin toolchain OCI bundle
         uses: ./control/actions/gh-bundle-cache
         with:
-          mode: restore
+          mode: check
           name: ${{ format('{0}-{1}-{2}-{3}', needs.prepare.outputs.name, runner.os, runner.arch, 'kotlin-release') }}
           key: ${{ needs.prepare.outputs.deps_key }}
           fallback-key: latest
           paths: ~/Library/Caches/JetBrains/Kotlin
           token: ${{ github.token }}
         id: kotlin-cache
-      - name: Restore konan OCI bundle
+      - name: Check for the konan OCI bundle
         uses: ./control/actions/gh-bundle-cache
         with:
-          mode: restore
+          mode: check
           name: ${{ format('{0}-{1}-{2}-{3}', needs.prepare.outputs.name, runner.os, runner.arch, 'konan-release') }}
           key: ${{ needs.prepare.outputs.deps_key }}
           fallback-key: latest
@@ -533,10 +533,10 @@ jobs:
           token: ${{ github.token }}
         id: konan-cache
       # Resolve and archive share -derivedDataPath, so SwiftPM checkouts live in one known directory.
-      - name: Restore swiftpm OCI bundle
+      - name: Check for the swiftpm OCI bundle
         uses: ./control/actions/gh-bundle-cache
         with:
-          mode: restore
+          mode: check
           name: ${{ format('{0}-{1}-{2}-{3}', needs.prepare.outputs.name, runner.os, runner.arch, 'swiftpm-release') }}
           key: ${{ needs.prepare.outputs.deps_key }}
           fallback-key: latest

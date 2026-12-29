@@ -219,10 +219,10 @@ jobs:
       with:
         add-job-summary: never
         cache-disabled: true
-    - name: Restore gradle OCI bundle
+    - name: Check for the gradle OCI bundle
       uses: ./control/actions/gh-bundle-cache
       with:
-        mode: restore
+        mode: check
         name: ${{ format('{0}-{1}-{2}-{3}', needs.prepare.outputs.name, runner.os, runner.arch, 'gradle') }}
         key: ${{ format('deps-{0}-{1}', runner.arch, hashFiles('source/gradle/libs.versions.toml', 'source/gradle/wrapper/gradle-wrapper.properties',
           'source/**/*.gradle.kts', 'source/gradle.properties')) }}
@@ -396,10 +396,10 @@ jobs:
       with:
         add-job-summary: never
         cache-disabled: true
-    - name: Restore gradle OCI bundle
+    - name: Check for the gradle OCI bundle
       uses: ./control/actions/gh-bundle-cache
       with:
-        mode: restore
+        mode: check
         name: ${{ format('{0}-{1}-{2}-{3}', needs.prepare.outputs.name, runner.os, runner.arch, 'gradle') }}
         key: ${{ format('deps-{0}-{1}', runner.arch, hashFiles('source/gradle/libs.versions.toml', 'source/gradle/wrapper/gradle-wrapper.properties',
           'source/**/*.gradle.kts', 'source/gradle.properties')) }}
@@ -410,10 +410,10 @@ jobs:
         token: ${{ github.token }}
       id: gradle-cache
     # Release and Staging link with the same Kotlin/Native release-cache recipe, so they share the konan bundle.
-    - name: Restore konan OCI bundle
+    - name: Check for the konan OCI bundle
       uses: ./control/actions/gh-bundle-cache
       with:
-        mode: restore
+        mode: check
         name: ${{ format('{0}-{1}-{2}-{3}', needs.prepare.outputs.name, runner.os, runner.arch, 'konan') }}
         key: ${{ format('konan-{0}-{1}-{2}', runner.arch, needs.prepare.outputs.kotlin_version, hashFiles('source/gradle/libs.versions.toml'))
           }}
@@ -428,10 +428,10 @@ jobs:
       env:
         SPM_HASH: ${{ hashFiles('source/**/Package.resolved') }}
         XCODE: ${{ needs.prepare.outputs.own_mac == 'true' && '27-1' || '26-6' }}
-    - name: Restore swiftpm OCI bundle
+    - name: Check for the swiftpm OCI bundle
       uses: ./control/actions/gh-bundle-cache
       with:
-        mode: restore
+        mode: check
         name: ${{ format('{0}-{1}-{2}-{3}', needs.prepare.outputs.name, runner.os, runner.arch, 'swiftpm-release') }}
         key: ${{ steps.spm-key.outputs.key }}
         fallback-key: latest
@@ -440,10 +440,10 @@ jobs:
           source/build/ci/release/ios/SourcePackages
         token: ${{ github.token }}
       id: spm-cache
-    - name: Restore angle OCI bundle
+    - name: Check for the angle OCI bundle
       uses: ./control/actions/gh-bundle-cache
       with:
-        mode: restore
+        mode: check
         name: ${{ format('{0}-{1}-{2}-{3}', needs.prepare.outputs.name, runner.os, runner.arch, 'angle') }}
         key: ${{ format('angle-{0}', needs.prepare.outputs.angle_revision) }}
         fallback-key: latest

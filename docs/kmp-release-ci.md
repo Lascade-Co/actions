@@ -21,7 +21,8 @@ notes are never truncated.
 Infisical `/Local-Properties` and `/Build`, release keystore/Firebase inputs and Crashlytics
 mapping upload enabled. It retains AAB, universal APK, native debug symbols (unless the registry
 entry sets `"native_symbols": false`) and R8 mapping.
-The `gradle` OCI dependency bundle is restored with latest fallback and published on a miss.
+The release jobs read no OCI bundle: they only check whether the exact tag exists, and publish the
+`gradle` dependency bundle when it is missing (debug builds restore it).
 
 `ios-build` runs the source `scripts/ci/ios_release.py` on the free arm64 `macos-latest` runner
 (paid `macos-26-xlarge` is not allowed), Xcode 26.6, or on our own Mac with Xcode 27.1 for an app with
@@ -29,7 +30,7 @@ The `gradle` OCI dependency bundle is restored with latest fallback and publishe
 production Infisical `/Local-Properties` rendered to `local.properties` exactly as the Staging
 job does, the production `google-services.json` from `/Build`, and the source-owned Native link
 recipe (Kotlin/Native release binary caches with a 3-GiB Native heap, as Staging). It
-restores/publishes Gradle, SwiftPM and Konan OCI bundles, and ANGLE for an app that pins
+publishes a missing Gradle, SwiftPM or Konan OCI bundle, and ANGLE for an app that pins
 `angleRevision` in `shared/build.gradle.kts`. The Konan bundle is shared
 with Staging because both build the same release caches; the SwiftPM bundle keeps a separate
 name because its paths differ. The archive and export retain an App Store IPA plus a dSYMs zip;

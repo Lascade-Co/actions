@@ -231,9 +231,10 @@ when an app builds one; Kotlin Toolchain apps do not), which fires the source's 
 | `release` | Runs only `set-version` on a fresh checkout, downloads the draft's assets (asset API, `Accept: application/octet-stream`) and body by ID, requiring exactly the uploaded names with matching SHA-256, `verify-assets` (exactly one nonempty file per required suffix, at most one native-symbols zip, nothing else), then `check-token` with staging `APPCHECK_DEBUG_TOKEN` read from an Infisical file that the step deletes: every zip entry of the AAB, APK and IPA is searched for the token in UTF-8 and UTF-16 (Kotlin/Native string literals), and only counts are printed. `push-version` commits `chore(release): vX.Y.Z (N) [skip ci]` and the annotated tag in one atomic push leased on the pinned SHA; the diff may touch only `version_files` and the pbxproj, and only their four version lines. `publish` checks the tag ref exists, then PATCHes the draft by ID to `draft: false`. |
 | `notify` | Telegram `release` message (`TELEGRAM_BOT_TOKEN`, chat from prod `/Build`). |
 
-Caches: the release jobs restore and publish release-only bundle names (`<name>-<os>-<arch>-kotlin-release`,
-`-konan-release`, `-swiftpm-release`, each with its own `latest`). Only this workflow publishes bundles, and it only
-runs for main; `amper-debug` restores these same bundles read-only and publishes none. A miss cold-starts.
+Caches: the release jobs read no bundle (they build from a cold dependency cache), and publish the release-only bundle
+names (`<name>-<os>-<arch>-kotlin-release`, `-konan-release`, `-swiftpm-release`, each with its own `latest`) when
+`mode: check` finds the exact tag missing. Only this workflow publishes these names; `amper-debug` restores them
+read-only and publishes none.
 
 Before any publish, each build job reads staging `/Build` as a file (after the build, so the source's build never sees
 it) and runs `release.py check-cache` over every cache path it may publish: `grep -rqF` with the staging

@@ -18,6 +18,33 @@ import telegram_notify
 
 
 class BundleTests(unittest.TestCase):
+    def run_check(self, root, oras):
+        out = root / 'out'
+        env = {'CACHE_NAME': 'app-linux-x64-gradle', 'CACHE_KEY': 'deps-1', 'CACHE_PATHS': str(root / 'cache'),
+               'GITHUB_REPOSITORY': 'Lascade-Co/actions', 'GITHUB_ACTOR': 'bot', 'GH_TOKEN': 'token',
+               'GITHUB_OUTPUT': str(out)}
+        with patch.dict(os.environ, env), patch.object(bundle_cache, 'run_oras', side_effect=oras) as run, \
+                patch('sys.argv', ['bundle_cache.py', 'check']), contextlib.redirect_stdout(io.StringIO()):
+            bundle_cache.main()
+        return out.read_text(), [call.args for call in run.call_args_list]
+
+    def test_check_asks_whether_the_tag_exists_and_downloads_nothing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            written, calls = self.run_check(root, None)
+            self.assertIn('hit=true\n', written)
+            self.assertEqual([call[0] for call in calls], ['login', 'manifest', 'logout'])
+            self.assertEqual(calls[1][-1], 'ghcr.io/lascade-co/ci-bundle-app-linux-x64-gradle:deps-1')
+            self.assertFalse((root / 'cache').exists())
+
+    def test_check_of_a_missing_tag_asks_for_a_publish(self):
+        def oras(*arguments, **kwargs):
+            if arguments[0] == 'manifest':
+                raise bundle_cache.subprocess.CalledProcessError(1, 'oras')
+        with tempfile.TemporaryDirectory() as temporary:
+            written, _ = self.run_check(Path(temporary), oras)
+            self.assertIn('hit=false\n', written)
+
     def test_rejects_destructive_or_overlapping_cache_selection(self):
         for selected in ['/', str(Path.home()), str(Path.cwd()), '/tmp/cache\n/tmp/cache/nested']:
             with patch.dict(os.environ, {'CACHE_PATHS':selected}):

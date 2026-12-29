@@ -126,7 +126,7 @@ def run_oras(*arguments, **kwargs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['restore', 'publish'])
+    parser.add_argument('mode', choices=['restore', 'check', 'publish'])
     args = parser.parse_args()
     name = os.environ['CACHE_NAME'].lower()
     key = os.environ['CACHE_KEY']
@@ -148,7 +148,16 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='bundle-cache-') as work:
             work = Path(work)
-            if args.mode == 'restore':
+            if args.mode == 'check':
+                # For jobs that must not use a bundle but still publish a missing one: nothing is downloaded.
+                try:
+                    run_oras('manifest', 'fetch', '--descriptor', f'{registry}:{key}', stdout=subprocess.DEVNULL)
+                    found = True
+                except (subprocess.CalledProcessError, OSError):
+                    found = False
+                output(hit=found, restored_key='', bytes=0)
+                print(f'{registry}:{key} ' + ('exists' if found else 'is missing'))
+            elif args.mode == 'restore':
                 for tag in dict.fromkeys([key, fallback]):
                     if not tag:
                         continue
