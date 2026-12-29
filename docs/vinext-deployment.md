@@ -279,8 +279,9 @@ Services use the same workflow with the Vinext build and crawl off; see
 [service-deployment.md](service-deployment.md#pull-request-checks).
 
 The `folder` and `trailer` inputs default to `web-base` and `Web-Base-Version`;
-a repo on another base passes its own. The run has one job with a 15-minute
-limit. A newer run for the same pull request cancels the older one. A repo, here
+a repo on another base passes its own. The checks are one job with a 15-minute
+limit, plus a short `helper` job that is skipped unless the site names a helper
+(below). A newer run for the same pull request cancels the older one. A repo, here
 `example-app`, calls it from its own `.github/workflows/checks.yml`:
 
 ```yaml
@@ -297,10 +298,64 @@ jobs:
 It does not:
 
 - deploy or create a Preview;
-- receive secrets or read Infisical, so the scripts must work without them;
-- fetch submodules, so the scripts must not need their content;
+- give the site's scripts secrets or read Infisical, so they must work without
+  real values;
+- fetch submodules, except the one helper described next;
 - seal its output. Logs stay in the calling repo, so only private repos should
   call it.
+
+### A helper submodule and placeholder settings
+
+A site that keeps one private Lascade-Co helper repo as a submodule, here
+`example-helper`, names it and passes a key that can read it. If its scripts
+stop without some settings, it lists harmless stand-ins. A build often passes without
+them, but `NEXT_PUBLIC_*` values are fixed at build time and the crawled site needs them:
+
+```yaml
+jobs:
+  checks:
+    uses: Lascade-Co/actions/.github/workflows/web-checks.yml@main
+    with:
+      helper: example-helper
+      build_env: |
+        NEXT_PUBLIC_APP_NAME=Example
+        NEXT_PUBLIC_API_URL=https://api.example.com
+    secrets:
+      helper_key: ${{ secrets.HELPER_DEPLOY_KEY }}
+```
+
+An admin sets the key up once per helper: make an SSH key pair, add the public half
+to the helper repo as a deploy key **without** write access, and store the private
+half as `HELPER_DEPLOY_KEY` in each site that uses that helper. A deploy key opens
+one repo only. Never use a token that reads more or can write, such as
+`CENTRAL_DISPATCH_TOKEN` or the CI App's key.
+
+The `helper` job fetches the helper before the site's code runs anywhere:
+
+- it reads `.gitmodules` and the pinned commit from the commit being checked, with
+  `scripts/shared-base/helper.mjs`;
+- it refuses any repo but the named one, a second submodule, an odd path, a path
+  that is not a pinned submodule, and a helper with submodules of its own;
+- it runs no code from the site or the helper, and hands the files, without git
+  data, to the `checks` job as an artifact kept for one day. After that, re-run all
+  jobs, not only the failed ones.
+
+The `checks` job never receives the key. If the helper cannot be fetched, the checks
+fail. Only a private repo may use `helper`: the artifact holds the helper's source.
+
+A pull request branch in the site's own repo can change `checks.yml`, and so can
+still use any secret that repo holds. That is why the key must open nothing but the
+helper. Pull requests from forks get no secrets, and Dependabot's get only
+Dependabot secrets: without the key there, their checks fail.
+
+`build_env` takes one `NAME=value` per line; blank lines and `#` comments are
+skipped. They are set in the environment of `check:deploy`, `build:vinext` and
+`check:site`. A Worker that `check:site` serves does not get them as runtime values.
+Names the deploy runner reserves, such as `PATH` or `NODE_*`, are refused.
+**Never put a real value there**: the values are in the repo and in the logs, and
+the workflow cannot tell a real one from a stand-in. Use `example.com` addresses.
+A site whose pages need a real database or secret cannot be crawled this way: set
+`crawl: false`.
 
 ## Shared base releases
 
