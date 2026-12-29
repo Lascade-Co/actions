@@ -324,14 +324,19 @@ jobs:
       helper_key: ${{ secrets.HELPER_DEPLOY_KEY }}
 ```
 
-An admin sets the key up once per helper: make an SSH key pair, add the public half
-to the helper repo as a deploy key **without** write access, and store the private
-half as `HELPER_DEPLOY_KEY` in each site that uses that helper. A deploy key opens
+The site needs web base release 2 or later: release 1 allows no inputs in a site's
+`checks.yml`.
+
+Each site has a key of its own, also when two sites use the same helper. An admin
+makes an SSH key pair, adds the public half to the helper repo as a deploy key
+**without** write access, and stores the private half as `HELPER_DEPLOY_KEY` in that
+one site. The two halves are made together and deleted together. A deploy key opens
 one repo only. Never use a token that reads more or can write, such as
 `CENTRAL_DISPATCH_TOKEN` or the CI App's key.
 
 The `helper` job fetches the helper before the site's code runs anywhere:
 
+- it stops unless the calling repo is private;
 - it reads `.gitmodules` and the pinned commit from the commit being checked, with
   `scripts/shared-base/helper.mjs`;
 - it refuses any repo but the named one, a second submodule, an odd path, a path
@@ -341,11 +346,19 @@ The `helper` job fetches the helper before the site's code runs anywhere:
   jobs, not only the failed ones.
 
 The `checks` job never receives the key. If the helper cannot be fetched, the checks
-fail. Only a private repo may use `helper`: the artifact holds the helper's source.
+fail.
 
-A pull request branch in the site's own repo can change `checks.yml`, and so can
-still use any secret that repo holds. That is why the key must open nothing but the
-helper. Pull requests from forks get no secrets, and Dependabot's get only
+Using `helper` opens the helper repo to the site's people:
+
+- everyone who can read the site can download the helper's source, from the artifact,
+  for a day after each run;
+- everyone who can write to the site can take the key, because a branch can change
+  `checks.yml`. With it they can read the whole helper repo, history included, until
+  the key is deleted. That is why the key must open nothing but the helper;
+- a pull request can pin any commit of the helper, also one that was never merged
+  there. Look at a changed pin in review.
+
+Pull requests from forks get no secrets, and Dependabot's get only
 Dependabot secrets: without the key there, their checks fail.
 
 `build_env` takes one `NAME=value` per line; blank lines and `#` comments are
@@ -356,6 +369,10 @@ Names the deploy runner reserves, such as `PATH` or `NODE_*`, are refused.
 the workflow cannot tell a real one from a stand-in. Use `example.com` addresses.
 A site whose pages need a real database or secret cannot be crawled this way: set
 `crawl: false`.
+
+List each `NEXT_PUBLIC_` placeholder in `requiredEnv.build` of the site's
+`site.config.ts` too. The checks pass on the stand-in, so only that list stops a
+deploy whose real value is missing.
 
 ## Shared base releases
 
