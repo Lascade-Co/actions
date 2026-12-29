@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { assert } from '../vinext/config.mjs';
 import { request } from '../vinext/deploy.mjs';
 import { loadSecrets } from '../vinext/secrets.mjs';
+import { workflowOnMain } from '../vinext/shared-preview.mjs';
 import { build } from './build.mjs';
 import { minimumWranglerVersion, plan, unchangedDescription, usableWranglerVersion, validatePayload } from './contract.mjs';
 import { deploy } from './deploy.mjs';
@@ -29,12 +30,7 @@ const fetchSource = async ({ repo, sha, folder }, github) => ({
 // be one that a workflow on main itself names, not only one the request names.
 async function checkProjectSlug(repo, sha, slug, github) {
   const line = new RegExp(`^\\s*project_slug:\\s*(['"]?)${slug}\\1\\s*(#.*)?$`, 'm');
-  const files = await github(`/repos/${repo}/contents/.github/workflows?ref=${sha}`);
-  assert(Array.isArray(files), 'Unexpected list of workflow files');
-  for (const file of files.filter(found => found.type === 'file' && /\.ya?ml$/.test(found.name))) {
-    const { content } = await github(`/repos/${repo}/contents/.github/workflows/${encodeURIComponent(file.name)}?ref=${sha}`);
-    if (line.test(Buffer.from(content ?? '', 'base64').toString('utf8'))) return;
-  }
+  if (await workflowOnMain(repo, sha, [line], github)) return;
   throw new Error(`project_slug: ${slug} is not written in any workflow file on main, so it is not used. Add that line to the caller's workflow and merge it`);
 }
 

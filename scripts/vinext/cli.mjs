@@ -1,25 +1,40 @@
 import { appendFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dispatchRoute, dispatchTarget, prepare, statusPlan, validateDispatch, assert } from './config.mjs';
+import { applyStagingChoice, dispatchRoute, dispatchTarget, prepare, stagingChoice, statusPlan, validateDispatch, assert } from './config.mjs';
 import { assertBaseWorker, fetchSourceFiles, projectFromSource, resolveCleanup } from './source.mjs';
 import { build } from './build.mjs';
 import { assertAppSlug, deletePreview, deploy, request, isCurrent, previewCommentBody, upsertPreviewComment } from './deploy.mjs';
 import { exportSecrets, loadSecrets } from './secrets.mjs';
+import { nextDeployedPull } from './shared-preview.mjs';
 
 function output(name, value) {
   assert(!/[\r\n]/.test(String(value)), 'Workflow outputs must be single-line values');
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
 }
 
+const targetLabel = plan => plan.target === 'pr' ? `pr #${plan.pr_number}` : plan.target === 'shared' ? `shared staging, showing ${plan.shown_pr ? `#${plan.shown_pr}` : 'main'}` : plan.target;
+
 function logTarget(plan) {
-  assert(/^Lascade-Co\/[A-Za-z0-9_.-]+$/.test(plan.repo) && ['staging', 'production', 'pr'].includes(plan.target), 'Invalid deployment label');
+  assert(/^Lascade-Co\/[A-Za-z0-9_.-]+$/.test(plan.repo) && ['staging', 'production', 'pr', 'shared'].includes(plan.target), 'Invalid deployment label');
   assert(plan.target !== 'pr' || (Number.isInteger(plan.pr_number) && plan.pr_number >= 1 && plan.pr_number <= 9999999), 'Invalid deployment label');
-  console.log(`Vinext deployment: ${plan.repo} · ${plan.target === 'pr' ? `pr #${plan.pr_number}` : plan.target}`);
+  console.log(`Vinext deployment: ${plan.repo} · ${targetLabel(plan)}`);
 }
+
+// One line on what became of the shared staging Preview.
+const stagingResult = (plan, { state, staging_url, shown }) => ({
+  deployed: `Shared staging shows ${plan.shown_pr ? `#${plan.shown_pr}` : 'main'} at ${staging_url}.`,
+  kept: `Shared staging keeps showing #${shown}, which is open.`,
+  superseded: shown ? `Shared staging shows #${shown}, from a newer run.` : 'Shared staging was left alone: this commit is no longer the one to show.',
+  off: 'Shared staging was left alone: main does not switch it on.',
+  failed: 'Shared staging was not updated: that part failed.',
+})[state];
 
 const workerKey = project => createHash('sha256').update(`${project.account_id}/${project.worker_name}`).digest('hex');
 
 const env = process.env;
+// A request to bring the shared staging Preview up to date says nothing about what
+// to show: that is the run's own choice (choose-staging), made in its first job.
+const withChoice = payload => dispatchTarget(payload) === 'shared' ? applyStagingChoice(payload, env.STAGING_CHOICE) : payload;
 // GitHub REST calls with the job's scoped app token; `options` carries method and body.
 const github = (path, options) => request(`https://api.github.com${path}`, env.GH_TOKEN, options);
 try {
@@ -28,8 +43,16 @@ try {
     const source = validateDispatch(JSON.parse(env.PAYLOAD_JSON));
     output('owner', source.owner);
     output('repo_name', source.repo_name);
-  } else if (command === 'prepare') {
+  } else if (command === 'choose-staging') {
     const payload = JSON.parse(env.PAYLOAD_JSON);
+    assert(dispatchTarget(payload) === 'shared', 'Only the shared staging Preview has a choice to make');
+    const pull = await nextDeployedPull(payload.repo, github);
+    const choice = pull ? stagingChoice(pull.head.sha, pull.number) : stagingChoice((await github(`/repos/${payload.repo}/commits/main`)).sha);
+    applyStagingChoice(payload, choice);
+    output('choice', choice);
+    console.log(`Unless an open pull request is on staging by then, it gets ${pull ? `#${pull.number}` : 'main'}.`);
+  } else if (command === 'prepare') {
+    const payload = withChoice(JSON.parse(env.PAYLOAD_JSON));
     const { project_slug } = validateDispatch(payload);
     assert(dispatchRoute(payload) === 'deploy', 'A closed pull request only deletes its Preview');
     const source = await fetchSourceFiles(payload, github);
@@ -72,11 +95,11 @@ try {
       if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Vinext Preview ${result.state}\n\n${plan.repo} · pr #${plan.pr_number}\n`);
     }
   } else {
-    const plan = env.PLAN_JSON ? JSON.parse(env.PLAN_JSON) : ['status', 'comment'].includes(command) ? statusPlan(JSON.parse(env.PAYLOAD_JSON)) : (() => { throw new Error('Missing deployment plan'); })();
+    const plan = env.PLAN_JSON ? JSON.parse(env.PLAN_JSON) : ['status', 'comment'].includes(command) ? statusPlan(env.STAGING_CHOICE ? withChoice(JSON.parse(env.PAYLOAD_JSON)) : JSON.parse(env.PAYLOAD_JSON)) : (() => { throw new Error('Missing deployment plan'); })();
     if (command === 'verify-source') {
       assert(await isCurrent(plan, github), plan.target === 'pr' ? 'Requested source commit is not the current PR head' : 'Requested source commit is not the current branch HEAD');
       // Fail before the build; deploy() checks again just before uploading.
-      if (plan.target === 'pr') await assertBaseWorker(plan, github);
+      if (plan.target === 'pr' || plan.shown_pr) await assertBaseWorker(plan, github);
     } else if (command === 'secrets') {
       await exportSecrets(plan, { file: env.INFISICAL_ENV_FILE, kind: env.SECRET_KIND });
     } else if (command === 'build') {
@@ -90,17 +113,27 @@ try {
       assert(typeof env.DEPLOY_TARGETS === 'string' && env.DEPLOY_TARGETS.split(',').includes(plan.target), `Target ${plan.target} is not allowed in this deploy step`);
       assert(env.CLOUDFLARE_API_TOKEN && env.GH_TOKEN, 'Missing deployment credentials');
       const cloudflare = async path => (await request(`https://api.cloudflare.com/client/v4${path}`, env.CLOUDFLARE_API_TOKEN)).result;
-      const result = await deploy(plan, { bundleRoot: env.BUNDLE_ROOT, envFile: env.INFISICAL_ENV_FILE, wranglerBin: env.WRANGLER_BIN, github, cloudflare });
+      const result = await deploy(plan, { bundleRoot: env.BUNDLE_ROOT, envFile: env.INFISICAL_ENV_FILE, wranglerBin: env.WRANGLER_BIN, github, cloudflare, runId: Number(env.RUN_ID) });
       for (const [key, value] of Object.entries(result)) output(key, value);
-      if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Vinext ${result.state}\n\n${plan.repo} · ${plan.target === 'pr' ? `pr #${plan.pr_number}` : plan.target}\n\n${result.state === 'superseded' ? 'A newer source commit superseded this request.' : plan.target === 'pr' ? `Wrangler deployed the ${result.preview_name} PR Preview at ${result.preview_url} and the production deployment stayed unchanged.` : plan.target === 'staging' && plan.project.preview_mode === 'native' ? `Wrangler deployed the ${result.preview_name} Worker Preview and the production deployment stayed unchanged.` : plan.target === 'staging' ? 'Cloudflare confirmed the preview version and dev alias.' : 'Cloudflare confirmed the active deployment.'}\n`);
+      if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Vinext ${result.state}\n\n${plan.repo} · ${targetLabel(plan)}\n\n${plan.target === 'shared' ? stagingResult(plan, result) : result.state === 'superseded' ? 'A newer source commit superseded this request.' : plan.target === 'pr' ? `Wrangler deployed the ${result.preview_name} PR Preview at ${result.preview_url} and the production deployment stayed unchanged.${result.staging_state ? ` ${stagingResult({ shown_pr: plan.pr_number }, { ...result, state: result.staging_state, shown: result.staging_shown })}` : ''}` : plan.target === 'staging' && plan.project.preview_mode === 'native' ? `Wrangler deployed the ${result.preview_name} Worker Preview and the production deployment stayed unchanged.` : plan.target === 'staging' ? 'Cloudflare confirmed the preview version and dev alias.' : 'Cloudflare confirmed the active deployment.'}\n`);
     } else if (command === 'status') {
       assert(['pending', 'success', 'failure', 'error'].includes(env.STATUS_STATE), 'Invalid commit status');
-      const body = { state: env.STATUS_STATE, context: plan.target === 'pr' ? 'vinext/preview' : `vinext/${plan.target}`, target_url: env.STATUS_URL, description: env.DEPLOY_STATE === 'superseded' ? 'Superseded by a newer commit' : `Central Vinext deployment: ${env.STATUS_STATE}` };
+      const shared = plan.target === 'shared' && env.STATUS_STATE === 'success' ? {
+        deployed: `Staging shows ${plan.shown_pr ? `#${plan.shown_pr}` : 'main'}`,
+        kept: 'Staging keeps showing an open pull request',
+        off: 'Staging is not switched on by main',
+      }[env.DEPLOY_STATE] : undefined;
+      const body = {
+        state: env.STATUS_STATE,
+        context: plan.target === 'pr' ? 'vinext/preview' : plan.target === 'shared' ? 'vinext/shared-staging' : `vinext/${plan.target}`,
+        target_url: (shared && env.STAGING_URL) || env.STATUS_URL,
+        description: shared ?? (env.DEPLOY_STATE === 'superseded' ? 'Superseded by a newer commit' : `Central Vinext deployment: ${env.STATUS_STATE}`),
+      };
       await request(`https://api.github.com/repos/${plan.repo}/statuses/${plan.sha}`, env.GH_TOKEN, { method: 'POST', body: JSON.stringify(body) });
     } else if (command === 'comment') {
       assert(plan.target === 'pr', 'Only PR Previews have a PR comment');
       const result = env.DEPLOY_STATE === 'superseded' ? 'superseded' : env.STATUS_STATE === 'success' ? 'deployed' : 'failed';
-      const body = previewCommentBody(plan, { result, previewUrl: env.PREVIEW_URL, runUrl: env.RUN_URL });
+      const body = previewCommentBody(plan, { result, previewUrl: env.PREVIEW_URL, runUrl: env.RUN_URL, staging: { state: env.STAGING_STATE, url: env.STAGING_URL, shown: env.STAGING_SHOWN } });
       // A run whose commit is no longer the PR head never overwrites the
       // comment of a newer run; it may still create the first one.
       // COMMENT_MODE=update-only: callers outside the per-Worker deploy queue
@@ -108,7 +141,7 @@ try {
       assert(env.COMMENT_MODE === undefined || env.COMMENT_MODE === '' || env.COMMENT_MODE === 'update-only', 'Invalid COMMENT_MODE');
       const outcome = await upsertPreviewComment(plan, body, github, { appSlug: env.APP_SLUG, overwrite: await isCurrent(plan, github), create: env.COMMENT_MODE !== 'update-only' });
       console.log(`PR comment ${outcome}: ${result}`);
-    } else throw new Error('Expected preflight, prepare, verify-source, secrets, build, deploy, status, comment, cleanup-resolve, or cleanup');
+    } else throw new Error('Expected preflight, choose-staging, prepare, verify-source, secrets, build, deploy, status, comment, cleanup-resolve, or cleanup');
   }
 } catch (error) {
   console.error(error.message);

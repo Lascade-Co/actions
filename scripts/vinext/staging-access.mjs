@@ -8,7 +8,7 @@ export const stagingAccessNames = ['STAGING_ACCESS_CLIENT_ID', 'STAGING_ACCESS_C
 
 // Only native Previews: their secrets stay out of the Worker's version history.
 // A legacy alias upload would leave them there and fail the next production deploy.
-export const usesStagingAccess = plan => ['staging', 'pr'].includes(plan.target) && plan.project.preview_mode === 'native';
+export const usesStagingAccess = plan => ['staging', 'pr', 'shared'].includes(plan.target) && plan.project.preview_mode === 'native';
 
 export function stagingAccess(plan, env) {
   if (!usesStagingAccess(plan)) return undefined;

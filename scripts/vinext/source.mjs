@@ -96,7 +96,7 @@ export function projectFromSource(payload, { pkg, wrangler, submodule_repos }, v
   const nativePreview = wrangler.previews !== undefined;
   const target = dispatchTarget(payload);
   // The previews block is each repository's runner-side opt-in to PR Previews.
-  assert(target !== 'pr' || nativePreview, 'PR Previews require a native previews block in the source Wrangler configuration');
+  assert(!['pr', 'shared'].includes(target) || nativePreview, 'PR Previews require a native previews block in the source Wrangler configuration');
   const productionBehavior = behavior(wrangler);
   validateRateLimits(wrangler.ratelimits);
   validateWorkerBehavior(productionBehavior);
@@ -144,7 +144,7 @@ export function projectFromSource(payload, { pkg, wrangler, submodule_repos }, v
     working_directory: '.', bundle_directory: 'dist', generated_config: 'dist/server/wrangler.json',
     build_script: 'build:vinext', check_scripts: ['check:deploy'], submodule_repos,
     build_variables: build, runtime_secrets: runtime,
-    preview_mode: nativePreview ? 'native' : 'alias', preview_name: nativePreview ? target === 'pr' ? `pr-${payload.pr_number}` : 'stg' : undefined,
+    preview_mode: nativePreview ? 'native' : 'alias', preview_name: nativePreview ? target === 'pr' ? `pr-${payload.pr_number}` : target === 'shared' ? 'staging' : 'stg' : undefined,
     preview_config: nativePreview ? wrangler.previews : undefined,
     environments,
     ...(static_worker ? { static_worker } : {}),
@@ -185,8 +185,9 @@ async function pullWithBase(repo, pr_number, github) {
 // A PR Preview may only publish onto the Worker and account its base branch
 // deploys to; a PR cannot redirect its upload by editing wrangler.jsonc.
 export async function assertBaseWorker(plan, github) {
-  assert(plan?.target === 'pr' && Number.isInteger(plan.pr_number), 'Base Worker check is only for PR Previews');
-  const pull = await pullWithBase(plan.repo, plan.pr_number, github);
+  const number = plan?.target === 'shared' ? plan.shown_pr : plan?.pr_number;
+  assert(['pr', 'shared'].includes(plan?.target) && Number.isInteger(number), 'Base Worker check is only for PR Previews');
+  const pull = await pullWithBase(plan.repo, number, github);
   let wrangler;
   try { wrangler = JSON.parse(await fileAtCommit({ repo: plan.repo, sha: pull.base.sha }, github, 'wrangler.jsonc')); }
   catch (error) { throw error instanceof SyntaxError ? new Error('Base branch wrangler.jsonc is not valid JSON') : error; }
