@@ -13,9 +13,9 @@ defaults:
     shell: seal-bash {0}
 
 # The job that holds the Cloudflare token runs nothing from the source repo:
-# plan (check the request, check the source out and seal it) -> build (the repo's
-# code, with no key that reaches another repo) -> deploy (upload the built bundle)
-# -> report. Each job reads the source files at the commit itself. All jobs use the `production`
+# plan (check the request) -> source (check the source out) beside build (the
+# repo's code, with no lasting key) -> deploy (upload the built bundle) -> report.
+# The source reaches build sealed to a key that build made for this run. All jobs use the `production`
 # environment, where this repository keeps its central secrets (seal policy).
 jobs:
   plan:
@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/service-deploy control/scripts/vinext
-          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
             mv "control/$file.tmp" "control/$file"
@@ -87,24 +87,89 @@ jobs:
           STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
         run: node control/scripts/service-deploy/cli.mjs status
 
-      # Nothing of it runs here. The build job gets it sealed and needs no key
-      # that could reach another repo.
+      - name: Upload sealed log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.SEAL_LOG_ARTIFACT }}
+          path: ${{ runner.temp }}/seal/out/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  source:
+    needs: plan
+    if: needs.plan.outputs.superseded != 'true' && (github.event.client_payload.pr_action != 'closed' || needs.plan.outputs.next != '')
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Seal job output
+        shell: bash
+        run: |
+          u="https://raw.githubusercontent.com/Lascade-Co/actions/${{ github.workflow_sha }}/scripts/seal/install.sh"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/seal-install.tmp" "$u"
+          test -s "$RUNNER_TEMP/seal-install.tmp" && mv "$RUNNER_TEMP/seal-install.tmp" "$RUNNER_TEMP/seal-install.sh"
+          SEAL_REF="${{ github.workflow_sha }}" bash "$RUNNER_TEMP/seal-install.sh"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Download central deployment controls at the runner commit
+        env:
+          CONTROL_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p control/scripts/service-deploy control/scripts/vinext
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
+            curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
+            test -s "control/$file.tmp"
+            mv "control/$file.tmp" "control/$file"
+          done
+
+      - name: Validate dispatch before minting a source token
+        id: preflight
+        env:
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+        run: node control/scripts/service-deploy/cli.mjs preflight
+
+      - name: Mint read-only source checkout token
+        id: checkout-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          owner: ${{ steps.preflight.outputs.owner }}
+          repositories: ${{ steps.preflight.outputs.repo_name }}
+          permission-contents: read
+
+      # Nothing of it runs here.
       - name: Check out the commit to build
-        if: steps.plan.outputs.superseded != 'true' && (github.event.client_payload.pr_action != 'closed' || steps.plan.outputs.next != '')
         uses: actions/checkout@v7
         with:
           repository: ${{ github.event.client_payload.repo }}
-          ref: ${{ steps.plan.outputs.checkout || github.event.client_payload.sha }}
-          token: ${{ steps.status-token.outputs.token }}
+          ref: ${{ needs.plan.outputs.checkout || github.event.client_payload.sha }}
+          token: ${{ steps.checkout-token.outputs.token }}
           path: app
           persist-credentials: false
 
-      - name: Seal the source
-        if: steps.plan.outputs.superseded != 'true' && (github.event.client_payload.pr_action != 'closed' || steps.plan.outputs.next != '')
-        run: seal-pack --include-hidden "service-source-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" app/
+      - name: Wait for the build job's key
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_AGE_KEY: ${{ secrets.REPO_AGE_KEY }}
+        run: |
+          node control/scripts/service-deploy/handover.mjs wait "service-key-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$RUNNER_TEMP/handover/key" build
+          seal-unpack "$RUNNER_TEMP/handover/key" "$RUNNER_TEMP/handover/public"
+
+      # Only the job that made that key can open this.
+      - name: Seal the source to it
+        run: seal-pack --recipient "$RUNNER_TEMP/handover/public/recipient.pub" --include-hidden "service-source-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" app/
 
       - name: Upload the sealed source
-        if: steps.plan.outputs.superseded != 'true' && (github.event.client_payload.pr_action != 'closed' || steps.plan.outputs.next != '')
         uses: actions/upload-artifact@v7
         with:
           name: service-source-${{ github.run_id }}-${{ github.run_attempt }}
@@ -128,8 +193,14 @@ jobs:
     # request with no successor has nothing to build.
     if: needs.plan.outputs.superseded != 'true' && (github.event.client_payload.pr_action != 'closed' || needs.plan.outputs.next != '')
     runs-on: ubuntu-latest
-    environment: production
-    timeout-minutes: 20
+    # No environment and no secret: nothing the repo's code could dig out of this
+    # runner opens anything but its own source.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      bundle: ${{ steps.bundle.outputs.name }}
     steps:
       - name: Seal job output
         shell: bash
@@ -150,7 +221,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/service-deploy control/scripts/vinext
-          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
             mv "control/$file.tmp" "control/$file"
@@ -162,18 +233,31 @@ jobs:
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
         run: node control/scripts/service-deploy/cli.mjs preflight
 
-      - name: Download the sealed source
-        uses: actions/download-artifact@v8
-        with:
-          name: service-source-${{ github.run_id }}-${{ github.run_attempt }}
-          path: source
-
-      - name: Unseal the source
-        env:
-          REPO_AGE_KEY: ${{ secrets.REPO_AGE_KEY }}
-        # Packing drops empty folders, and git needs these to see a repository.
+      # A key pair for this run only. The public half goes to the source job.
+      - name: Make a key for the source
         run: |
-          seal-unpack source app
+          mkdir -p "$RUNNER_TEMP/handover/public"
+          age-keygen -o "$RUNNER_TEMP/handover/private" 2>/dev/null
+          age-keygen -y -o "$RUNNER_TEMP/handover/public/recipient.pub" "$RUNNER_TEMP/handover/private"
+          seal-pack "service-key-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$RUNNER_TEMP/handover/public/"
+
+      - name: Upload the public key
+        uses: actions/upload-artifact@v7
+        with:
+          name: service-key-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/seal/art/service-key-${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: error
+          retention-days: 1
+
+      # The key is gone before anything of the repo's runs.
+      - name: Receive the source and discard the key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node control/scripts/service-deploy/handover.mjs wait "service-source-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$RUNNER_TEMP/handover/source" source
+          REPO_AGE_KEY="$(grep '^AGE-SECRET-KEY-' "$RUNNER_TEMP/handover/private")" seal-unpack "$RUNNER_TEMP/handover/source" app
+          rm -rf "$RUNNER_TEMP/handover"
+          # Packing drops empty folders, and git needs these to see a repository.
           mkdir -p app/.git/refs/heads app/.git/refs/tags app/.git/objects/info app/.git/objects/pack
 
       - name: Set up the project's pinned pnpm version
@@ -202,7 +286,10 @@ jobs:
         run: node control/scripts/service-deploy/cli.mjs build
 
       - name: Seal the bundle
-        run: seal-pack --include-hidden "service-bundle-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" bundle/
+        id: bundle
+        run: |
+          seal-pack --include-hidden "service-bundle-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" bundle/
+          echo "name=service-bundle-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
 
       - name: Upload the sealed bundle
         uses: actions/upload-artifact@v7
@@ -260,7 +347,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/service-deploy control/scripts/vinext
-          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
             mv "control/$file.tmp" "control/$file"
@@ -302,7 +389,7 @@ jobs:
         if: needs.build.result == 'success'
         uses: actions/download-artifact@v8
         with:
-          name: service-bundle-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.build.outputs.bundle }}
           path: artifact
 
       - name: Unseal the bundle
@@ -380,7 +467,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/service-deploy control/scripts/vinext
-          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
             mv "control/$file.tmp" "control/$file"

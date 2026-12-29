@@ -13,8 +13,8 @@ for (let i = 0; i < parts.length; i += 2) jobs[parts[i]] = parts[i + 1].split(/^
 const where = pattern => Object.entries(jobs).flatMap(([job, steps]) => steps.filter(step => pattern.test(step)).map(step => [job, step]));
 const index = (job, pattern) => jobs[job].findIndex(step => pattern.test(step));
 
-test('the four jobs', () => {
-  assert.deepEqual(Object.keys(jobs), ['plan', 'build', 'deploy', 'report']);
+test('the five jobs', () => {
+  assert.deepEqual(Object.keys(jobs), ['plan', 'source', 'build', 'deploy', 'report']);
 });
 
 test('the Cloudflare token appears only in the deploy step', () => {
@@ -31,15 +31,29 @@ test('Infisical is used only in the deploy job, which runs none of the repo\'s c
   assert.equal(found[0][0], 'deploy');
   assert.match(found[0][1], /cli\.mjs secrets\n/);
   assert.doesNotMatch(jobs.deploy.join(''), /actions\/checkout|pnpm|check:deploy/);
-  assert.deepEqual(where(/REPO_AGE_KEY/).map(([job]) => job), ['build', 'deploy']);
+  assert.deepEqual(where(/secrets\.REPO_AGE_KEY/).map(([job]) => job), ['source', 'deploy']);
 });
 
-test('the build job installs, checks and bundles without keeping a token', () => {
-  const order = [/actions\/download-artifact/, /seal-unpack/, /pnpm install --frozen-lockfile/, /pnpm run check:deploy/, /cli\.mjs build/, /seal-pack/].map(pattern => index('build', pattern));
+test('the build job gets the source for a key it made, then deletes the key before the repo\'s code runs', () => {
+  const order = [/age-keygen -o/, /seal-pack "service-key-/, /actions\/upload-artifact/, /handover\.mjs wait "service-source-/, /pnpm install --frozen-lockfile/, /pnpm run check:deploy/, /cli\.mjs build/, /seal-pack --include-hidden "service-bundle-|seal-pack --include-hidden "\$BUNDLE/]
+    .map(pattern => index('build', pattern));
+  assert.ok(order.every(position => position >= 0), String(order));
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
-  assert.ok(order.every(position => position >= 0));
-  assert.equal(where(/persist-credentials: false/)[0][0], 'plan');
-  assert.doesNotMatch(jobs.build.slice(order[2]).join(''), /secrets\.|_TOKEN/);
+  const receive = jobs.build[order[3]];
+  assert.match(receive, /seal-unpack[^]*rm -rf "\$RUNNER_TEMP\/handover"\n/);
+});
+
+test('the job that runs the repo\'s code holds no key of any kind that outlives it', () => {
+  const build = jobs.build.join('');
+  assert.doesNotMatch(build, /secrets\.|environment:|actions\/checkout|create-github-app-token|actions\/download-artifact/);
+  assert.match(build, /permissions:\n {6}contents: read\n {6}actions: read\n/);
+});
+
+test('the job with the CI key checks the source out, seals it to the run\'s key and runs none of it', () => {
+  const source = jobs.source.join('');
+  assert.match(source, /create-github-app-token[^]*actions\/checkout[^]*persist-credentials: false[^]*handover\.mjs wait "service-key-[^]*seal-pack --recipient "\$RUNNER_TEMP\/handover\/public\/recipient\.pub" --include-hidden "service-source-/);
+  assert.doesNotMatch(source, /pnpm|npm |node app|working-directory: app/);
+  assert.equal(where(/persist-credentials: false/)[0][0], 'source');
 });
 
 test('the upload step gets the runner\'s account and the adoption list', () => {
@@ -63,7 +77,7 @@ test('every job downloads every file the commands import', () => {
   };
   visit('scripts/service-deploy/cli.mjs');
   const lists = runner.match(/for file in [^;]+;/g);
-  assert.equal(lists.length, 4);
+  assert.equal(lists.length, 5);
   for (const list of lists) {
     const files = [...list.matchAll(/(scripts\/[a-z-]+)\/\{([^}]+)\}\.mjs/g)].flatMap(([, folder, names]) => names.split(',').map(name => `${folder}/${name}.mjs`));
     assert.deepEqual([...needed].filter(path => !files.includes(path)), []);

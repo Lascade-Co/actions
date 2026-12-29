@@ -148,14 +148,13 @@ const runner = read('.github/workflows/service-deploy-runner.yml');
 const job = name => runner.split(`\n  ${name}:\n`)[1].split(/\n {2}[a-z]+:\n/)[0];
 const trigger = read('.github/workflows/service-deploy-trigger.yml');
 
-test('the job that runs the repo\'s code has no key that reaches other repos', () => {
-  assert.doesNotMatch(job('build'), /CI_APP|create-github-app-token|actions\/checkout/);
-  assert.deepEqual([...job('build').matchAll(/secrets\.([A-Z_]+)/g)].map(match => match[1]), ['REPO_AGE_KEY']);
-  // The source arrives sealed from the job that holds the key and runs none of it.
-  assert.match(job('plan'), /actions\/checkout[^]*persist-credentials: false[^]*seal-pack --include-hidden "service-source/);
-  assert.doesNotMatch(job('plan'), /pnpm/);
-  // Packing drops the empty folders git needs to see a repository.
-  assert.match(job('build'), /seal-unpack source app\n {10}mkdir -p app\/\.git\/refs\/heads app\/\.git\/refs\/tags app\/\.git\/objects\/info app\/\.git\/objects\/pack\n/);
+test('a failed build\'s bundle name is the one the deploy job asks for on a re-run', () => {
+  assert.match(job('build'), /bundle: \$\{\{ steps\.bundle\.outputs\.name \}\}/);
+  assert.match(job('deploy'), /name: \$\{\{ needs\.build\.outputs\.bundle \}\}/);
+  assert.match(job('source'), /if: needs\.plan\.outputs\.superseded != 'true' && \(github\.event\.client_payload\.pr_action != 'closed' \|\| needs\.plan\.outputs\.next != ''\)\n/);
+  assert.match(job('source'), /ref: \$\{\{ needs\.plan\.outputs\.checkout \|\| github\.event\.client_payload\.sha \}\}/);
+  // A large checkout fits.
+  assert.match(job('source'), /timeout-minutes: 20\n/);
 });
 
 test('a closed pull request with no successor goes straight to the deploy job', () => {

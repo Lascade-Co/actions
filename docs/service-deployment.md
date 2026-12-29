@@ -5,13 +5,33 @@ The repo's code never runs in the job that holds the Cloudflare token.
 
 | Job | Runs | Credentials beyond the source token |
 | --- | --- | --- |
-| `plan` | checks the request, that the commit is the head of `main`, and the config | none |
-| `build` | `pnpm install --frozen-lockfile`, `pnpm run check:deploy`, then `wrangler deploy --dry-run --outdir` with the repo's own Wrangler | none |
+| `plan` | checks the request, that the commit may be deployed, and the config | none |
+| `source` | checks the commit out and seals it to `build`'s key; runs none of it | the CI App key, the repo age key |
+| `build` | `pnpm install --frozen-lockfile`, `pnpm run check:deploy`, then `wrangler deploy --dry-run --outdir` with the repo's own Wrangler | none: no secret at all |
 | `deploy` | installs the pinned Wrangler, checks the bundle, uploads it with `--no-bundle`, verifies | Cloudflare (upload step), Infisical (the step before) |
 | `report` | commit status `service-deploy/production` | none |
 
 Only `main` deploys to production. There is no `dev` branch. Pull requests can be
 shown on one [shared staging Preview](#shared-staging-preview).
+
+## The source hand-over
+
+`build` runs the repo's code, so it holds no key that outlives the run. `source`
+and `build` run side by side:
+
+1. `build` makes an age key pair and uploads the public half.
+2. `source` waits for it, encrypts the checkout to it and uploads that.
+3. `build` waits, decrypts, deletes the private key, and only then runs anything
+   of the repo's. Code that found the key anyway would open its own source only.
+
+Both waits end after 10 minutes, or as soon as the other job has finished without
+delivering. **After a failed `build`, use "Re-run all jobs"**: "Re-run failed
+jobs" leaves `source` out, and `build` says so. After a failed `deploy` either
+works, within the day the bundle is kept.
+
+Only jobs of a run can add artifacts to it. Code from an earlier attempt of the
+same run could plant a key for a later one; it would get that run's source, which
+it already had, and the real upload would then fail.
 
 ## Source repository contract
 
