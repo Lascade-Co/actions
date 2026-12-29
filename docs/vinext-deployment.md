@@ -60,7 +60,8 @@ values. So they get only what `main` already has, whatever branch a pull request
 targets:
 
 - Every binding in the `previews` block must be in `previews` on `main`, field for
-  field. A `dev` without that block is held to `env.staging` on `main` instead. Fewer bindings, another order, and settings that bind nothing (`cache`,
+  field. A `dev` without that block is held to `env.staging` on `main` instead.
+  Fewer bindings, another order, and settings that bind nothing (`cache`,
   `observability`) are fine.
 - The `project_slug` must be written as `project_slug: <name>` in a workflow file on
   `main`. This holds for production too.
