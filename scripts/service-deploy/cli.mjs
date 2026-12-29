@@ -25,6 +25,19 @@ const fetchSource = async ({ repo, sha, folder }, github) => ({
   wrangler: await readFile(repo, sha, configPath(folder), github),
 });
 
+// The project slug says whose secrets are sent. For staging or a folder it must
+// be one that a workflow on main itself names, not only one the request names.
+async function checkProjectSlug(repo, sha, slug, github) {
+  const line = new RegExp(`^\\s*project_slug:\\s*(['"]?)${slug}\\1\\s*(#.*)?$`, 'm');
+  const files = await github(`/repos/${repo}/contents/.github/workflows?ref=${sha}`);
+  assert(Array.isArray(files), 'Unexpected list of workflow files');
+  for (const file of files.filter(found => found.type === 'file' && /\.ya?ml$/.test(found.name))) {
+    const { content } = await github(`/repos/${repo}/contents/.github/workflows/${encodeURIComponent(file.name)}?ref=${sha}`);
+    if (line.test(Buffer.from(content ?? '', 'base64').toString('utf8'))) return;
+  }
+  throw new Error(`project_slug: ${slug} is not written in any workflow file on main, so it is not used. Add that line to the caller's workflow and merge it`);
+}
+
 const readLocal = (root, name) => parseJsonc(readFileSync(join(root, name), 'utf8'), name);
 
 export async function main(command, env = process.env) {
@@ -44,6 +57,10 @@ export async function main(command, env = process.env) {
   // When one closes, the next open one is built in its place, as itself.
   const asPull = next => (next ? { ...payload, sha: next.sha, pr_number: next.number, pr_action: 'synchronize' } : payload);
   const chosen = () => (env.NEXT_PR ? JSON.parse(env.NEXT_PR) : undefined);
+
+  if (command === 'plan' && source.project_slug && (source.staging || source.folder)) {
+    await checkProjectSlug(source.repo, await mainHead(), source.project_slug, github);
+  }
 
   if (command === 'preflight') {
     output('owner', source.owner);

@@ -18,7 +18,7 @@ const pull = (number, commit) => ({
   head: { sha: commit, repo: { full_name: repo } }, base: { ref: 'main', repo: { full_name: repo } },
 });
 
-function api(t, { pulls = [], preview, secrets = [], shownPull = pull(13, sha) } = {}) {
+function api(t, { pulls = [], preview, secrets = [], shownPull = pull(13, sha), workflows = {} } = {}) {
   const calls = [];
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
@@ -32,6 +32,9 @@ function api(t, { pulls = [], preview, secrets = [], shownPull = pull(13, sha) }
     if (pathname.endsWith('/contents/package.json')) return file(JSON.stringify(pkg()));
     if (pathname.endsWith('/contents/wrangler.jsonc')) return file(JSON.stringify(stagingConfig()));
     if (pathname.endsWith('/commits/heads/main')) return reply({ sha: head });
+    if (pathname.endsWith('/contents/.github/workflows')) return reply(Object.keys(workflows).map(name => ({ type: 'file', name })));
+    const workflow = /\/contents\/\.github\/workflows\/(.+)$/.exec(pathname)?.[1];
+    if (workflow) return file(workflows[workflow]);
     if (pathname.endsWith('/pulls')) return reply(pulls);
     if (/\/pulls\/\d+$/.test(pathname)) return reply(shownPull);
     if (pathname.includes('/statuses/')) return reply({});
@@ -74,6 +77,36 @@ test('plan ends a pull request that may not be shown before reading any of it', 
     assert.deepEqual(outputs(box), { superseded: 'true' });
     assert.equal(calls.some(call => call.path.includes('/contents/')), false);
   }
+});
+
+// The slug picks whose secrets are sent, so it has to be one main itself names.
+test('a project slug is only taken for staging or a folder when a workflow on main names it', async t => {
+  const slug = { project_slug: 'example-slug' };
+  const named = [
+    { 'deploy.yml': 'jobs:\n  deploy:\n    with:\n      project_slug: example-slug\n' },
+    { 'checks.yml': 'on: push\n', 'deploy.yaml': "      project_slug: 'example-slug'  # plugin\n" },
+  ];
+  for (const workflows of named) {
+    const calls = api(t, { workflows });
+    await main('plan', env(scratch(t), request(slug)));
+    assert.ok(calls.filter(call => call.path.includes('/.github/')).every(call => call.search === `?ref=${head}`));
+  }
+  for (const workflows of [{}, { 'deploy.yml': '      project_slug: example-slug-two\n' }, { 'deploy.yml': '      # project_slug: example-slug\n' },
+    { 'deploy.yml': '      other_project_slug: example-slug\n' }, { 'notes.md': '      project_slug: example-slug\n' }]) {
+    const { pr_number, pr_action, ...push } = request(slug);
+    for (const payload of [request(slug), request({ ...slug, pr_action: 'closed' }), push]) {
+      const calls = api(t, { workflows });
+      await assert.rejects(main('plan', env(scratch(t), payload)), /project_slug: example-slug.*workflow file on main/s);
+      assert.equal(calls.some(call => call.path.endsWith('.jsonc') || call.path.endsWith('.json')), false);
+    }
+  }
+});
+
+test('a root request without staging takes its slug as before', async t => {
+  const { pr_number, pr_action, staging, ...root } = request({ project_slug: 'example-slug' });
+  const calls = api(t, { pulls: [] });
+  await assert.rejects(main('plan', env(scratch(t), root)));
+  assert.equal(calls.some(call => call.path.includes('/.github/')), false);
 });
 
 test('when a pull request closes, plan picks the next one to build', async t => {

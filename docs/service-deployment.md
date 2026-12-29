@@ -214,10 +214,10 @@ most recently updated open pull request takes its place, or the Preview is
 deleted. Closing any other changes nothing. A Preview that does not say what it
 shows is left alone: delete it by hand.
 
-**What this does not protect.** A pull request's code runs with the staging
-values it names, and it can name any value of the Infisical project given in the
-request. Everyone who can open one from a branch of the repo already holds the
-dispatch secret.
+**What this does not protect.** A pull request's code runs with real staging
+values: it can list any value of the project `main` names in `secrets.required`,
+and use every staging binding `main` grants. Everyone who can open one from a
+branch of the repo already holds the dispatch secret.
 
 ## What the config may hold
 
@@ -272,7 +272,9 @@ Secrets already on a Worker stay. With a `project_slug`, Infisical's `prod`
 values go up to every Worker of the repo through `--secrets-file`; a value named
 like a binding or `var` is refused. Errors give counts of secrets, never names.
 
-With `folder` or `staging`, the config must list `secrets.required`, and only
+With `folder` or `staging`, the `project_slug` must be written as
+`project_slug: <name>` in a workflow file on `main`; a request cannot name another
+project. The config must list `secrets.required`, and only
 those names are taken from Infisical; the log says how many others there were. A
 service with a `project_slug` is never skipped as unchanged, since a secret can
 change without any commit.
