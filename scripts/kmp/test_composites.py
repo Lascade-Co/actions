@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 import apple_profiles
 import bundle_cache
 import telegram_notify
@@ -235,6 +237,20 @@ class BundleTests(unittest.TestCase):
                         patch.object(bundle_cache, 'run_oras', side_effect=lambda *a, **k: calls.append(a[0])):
                     bundle_cache.main()
                 self.assertEqual((calls[0], calls[-1]), ('login', 'logout'))
+
+
+class ReleaseBundleTests(unittest.TestCase):
+    def names(self, workflow):
+        jobs = yaml.safe_load((Path(__file__).parents[2] / '.github/workflows' / workflow).read_text())['jobs']
+        return {(step['with']['mode'], step['with']['name']) for job in jobs.values() for step in job['steps']
+                if step.get('uses') == './control/actions/gh-bundle-cache'}
+
+    def test_a_release_publishes_only_bundles_a_debug_build_restores(self):
+        # Releases read none, so a name that no debug build restores would be uploaded for nobody.
+        restored = {name for mode, name in self.names('kmp-build-debug.yml') if mode == 'restore'}
+        released = {name for _, name in self.names('kmp-build-release.yml')}
+        self.assertTrue(released)
+        self.assertEqual(released - restored, set())
 
 
 class ProfileTests(unittest.TestCase):

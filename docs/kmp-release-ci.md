@@ -30,10 +30,10 @@ The release jobs read no OCI bundle: they only check whether the exact tag exist
 production Infisical `/Local-Properties` rendered to `local.properties` exactly as the Staging
 job does, the production `google-services.json` from `/Build`, and the source-owned Native link
 recipe (Kotlin/Native release binary caches with a 3-GiB Native heap, as Staging). It
-publishes a missing Gradle, SwiftPM or Konan OCI bundle, and ANGLE for an app that pins
+publishes a missing Gradle or Konan OCI bundle, and ANGLE for an app that pins
 `angleRevision` in `shared/build.gradle.kts`. The Konan bundle is shared
-with Staging because both build the same release caches; the SwiftPM bundle keeps a separate
-name because its paths differ. On our own Mac `ios-build` publishes no bundle. The archive and export retain an App Store IPA plus a dSYMs zip;
+with Staging because both build the same release caches. It publishes no SwiftPM bundle: nothing
+would read one, as Staging keeps its own under a different name and paths. On our own Mac `ios-build` publishes no bundle. The archive and export retain an App Store IPA plus a dSYMs zip;
 production Firebase Crashlytics receives the unzipped dSYMs. This build does not upload the IPA to Apple;
 the `publish-kmp` consumer does that once it owns the publishing transaction.
 

@@ -421,25 +421,6 @@ jobs:
         paths: ~/.konan
         token: ${{ github.token }}
       id: konan-cache
-    - name: Compute SwiftPM cache key
-      run: echo "key=xcode-$XCODE-$SPM_HASH" >> "$GITHUB_OUTPUT"
-      working-directory: .
-      id: spm-key
-      env:
-        SPM_HASH: ${{ hashFiles('source/**/Package.resolved') }}
-        XCODE: ${{ needs.prepare.outputs.own_mac == 'true' && '27-1' || '26-6' }}
-    - name: Check for the swiftpm OCI bundle
-      uses: ./control/actions/gh-bundle-cache
-      with:
-        mode: check
-        name: ${{ format('{0}-{1}-{2}-{3}', needs.prepare.outputs.name, runner.os, runner.arch, 'swiftpm-release') }}
-        key: ${{ steps.spm-key.outputs.key }}
-        fallback-key: latest
-        paths: |-
-          ~/Library/Caches/org.swift.swiftpm
-          source/build/ci/release/ios/SourcePackages
-        token: ${{ github.token }}
-      id: spm-cache
     - name: Check for the angle OCI bundle
       uses: ./control/actions/gh-bundle-cache
       with:
@@ -457,19 +438,6 @@ jobs:
       env:
         GH_TOKEN: ${{ steps.app-token.outputs.token }}
       id: resolve
-    - name: Publish swiftpm OCI bundle
-      uses: ./control/actions/gh-bundle-cache
-      with:
-        mode: publish
-        name: ${{ format('{0}-{1}-{2}-{3}', needs.prepare.outputs.name, runner.os, runner.arch, 'swiftpm-release') }}
-        key: ${{ steps.spm-key.outputs.key }}
-        fallback-key: latest
-        paths: |-
-          ~/Library/Caches/org.swift.swiftpm
-          source/build/ci/release/ios/SourcePackages
-        token: ${{ github.token }}
-      continue-on-error: true
-      if: ${{ needs.prepare.outputs.own_mac != 'true' && steps.spm-cache.outputs.hit != 'true' }}
     - name: Install temporary Apple distribution signing
       uses: ./control/actions/apple-signing
       with:

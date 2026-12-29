@@ -67,9 +67,10 @@ class OwnMacTests(unittest.TestCase):
             self.assertEqual(own['if'], OWN_MAC)
             self.assertEqual(hosted['with']['xcode-version'], '26.6')
             self.assertIn("grep -Fx 'Xcode 27.1'", own['run'])
-            # SwiftPM bundles built by one Xcode must not be an exact hit for the other.
-            self.assertEqual(steps['Compute SwiftPM cache key']['env']['XCODE'],
-                             "${{ needs.prepare.outputs.own_mac == 'true' && '27-1' || '26-6' }}")
+            # SwiftPM bundles built by one Xcode must not be an exact hit for the other. Releases use none.
+            if 'Compute SwiftPM cache key' in steps:
+                self.assertEqual(steps['Compute SwiftPM cache key']['env']['XCODE'],
+                                 "${{ needs.prepare.outputs.own_mac == 'true' && '27-1' || '26-6' }}")
             # control.py local-properties fails without ANDROID_HOME.
             self.assertLess(names.index(own['name']), names.index('Render local.properties without shell evaluation'))
 
