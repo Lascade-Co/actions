@@ -359,8 +359,15 @@ function uploadedVersion(path) {
 // looks again for changes made in the meantime.
 async function checkBeforeLive(plan, wrangler, deployment, { id, tag, serving, secrets }, cloudflare, pause) {
   const { worker } = deployment;
+  // A new version can take a few seconds to show, and reading it before then
+  // answers 404. So it is waited for in the list first.
+  let listed;
+  for (let attempt = 1; !listed && attempt <= 6; attempt++) {
+    if (attempt > 1) await pause(2000);
+    listed = await retrying(() => tagged(plan, deployment, tag, cloudflare), pause);
+  }
+  assert(listed === id, `The uploaded version ${id} of ${worker} is not listed`);
   const uploaded = await retrying(() => versionDetail(plan, deployment, id, cloudflare), pause);
-  assert(uploaded.annotations?.['workers/tag'] === tag, `Version ${id} of ${worker} is not the one just uploaded`);
   const before = await retrying(() => versionDetail(plan, deployment, serving, cloudflare), pause);
   const declared = settingsFor(wrangler, deployment.env).workflows.map(entry => entry.binding);
   // One taken out of the config is meant to go.

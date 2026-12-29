@@ -26,7 +26,7 @@ const version = (id, { at = 1, bindings = [bound(), secret], message = `Lascade-
 // `previous` is wrangler.jsonc at the commit that is serving. `uploaded` changes
 // the new version's bindings; `fail` names the Wrangler command that fails.
 function world(t, { wrangler = config(), previous = config(), serving = [bound(), secret], message, schedules = [], subdomain = { enabled: false, previews_enabled: false },
-  migrationTag, uploaded, fail, secrets, meanwhile, fault, folder } = {}) {
+  migrationTag, uploaded, fail, secrets, meanwhile, fault, folder, lag = 0 } = {}) {
   const box = scratch(t);
   box.write(`app/${folder ? `${folder}/` : ''}wrangler.jsonc`, '{}');
   const deployPlan = plan({ ...payload(), ...(folder ? { folder } : {}) }, { pkg: pkg(), wrangler });
@@ -52,8 +52,16 @@ function world(t, { wrangler = config(), previous = config(), serving = [bound()
     if (what === 'secrets') return [{ name: 'ALPHA' }];
     if (what === 'schedules') return { schedules: state.schedules.map(cron => ({ cron })) };
     if (what === 'subdomain') return state.subdomain;
-    if (id) return state.versions.find(v => v.id === id);
-    return { items: path.endsWith('&page=1') ? state.versions.map(({ resources, ...item }) => item) : [] };
+    // A new version may be neither listed nor readable for a moment.
+    const unseen = v => v.id === 'v1' && lag > 0;
+    if (id) {
+      const found = state.versions.find(v => v.id === id && !unseen(v));
+      if (!found) throw new Error(`API request failed (404) at ${path}`);
+      return found;
+    }
+    const items = state.versions.filter(v => !unseen(v)).map(({ resources, ...item }) => item);
+    if (path.endsWith('&page=1') && state.versions.some(v => v.id === 'v1')) lag--;
+    return { items: path.endsWith('&page=1') ? items : [] };
   };
   const execute = (command, args, options) => {
     const kind = args[1] === 'versions' ? `versions ${args[2]}` : args[1];
@@ -285,6 +293,15 @@ test('reading the new version back retries a server error only', async t => {
   await assert.rejects(missing.run(), /404/);
   assert.equal(tries, 1);
   assert.equal(missing.state.active, 'v0');
+});
+
+test('a version not yet listed is waited for, within limits', async t => {
+  const made = world(t, { lag: 2 });
+  assert.deepEqual(await made.run(), { state: 'deployed' });
+  const never = world(t, { lag: 100 });
+  await assert.rejects(never.run(), /is not listed/);
+  assert.deepEqual(kinds(never), ['versions upload']);
+  assert.equal(never.state.active, 'v0');
 });
 
 test('a Preview is given the previews block alone', () => {

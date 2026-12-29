@@ -108,7 +108,9 @@ refused, and one that was removed goes unnoticed.
 - `queues.consumers` are refused: this way of deploying sets no consumers.
 - Going live has no `--strict` of its own. The upload's has: a dashboard change
   or a change through the API stops it. Wrangler compares a dashboard change
-  with a config that names no Workflows, so after any dashboard edit it refuses.
+  with a config that names no Workflows, so it should refuse after any dashboard
+  edit, a secret's included, until an admin deploys by hand (read from
+  Wrangler's source, not run).
 - `--strict` no longer notices a Workflow that another Worker has since taken
   over by name: that check is the Workflows API's.
 - A Workflow deleted in Cloudflare is not noticed while the binding is there.
