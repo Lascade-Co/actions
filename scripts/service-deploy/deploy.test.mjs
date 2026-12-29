@@ -379,7 +379,7 @@ test('bindings the config still declares are fine, whatever a var\'s JSON type',
     kv_namespaces: [{ binding: 'KV', id: 'i' }], r2_buckets: [{ binding: 'R2', bucket_name: 'b' }],
     d1_databases: [{ binding: 'D1', database_name: 'd', database_id: 'i' }],
     services: [{ binding: 'SVC', service: 's' }], vpc_services: [{ binding: 'VPC', service_id: 'i' }],
-    workflows: [{ binding: 'FLOW', name: 'n', class_name: 'C' }], vectorize: [{ binding: 'VEC', index_name: 'i' }],
+    vectorize: [{ binding: 'VEC', index_name: 'i' }],
     analytics_engine_datasets: [{ binding: 'AE', dataset: 'd' }],
     ratelimits: [{ name: 'RL', namespace_id: '1', simple: { limit: 1, period: 60 } }],
     durable_objects: { bindings: [{ name: 'DO', class_name: 'C' }] }, queues: { producers: [{ binding: 'Q', queue: 'q' }] },
@@ -387,7 +387,7 @@ test('bindings the config still declares are fine, whatever a var\'s JSON type',
   });
   const remote = [
     ['json', 'MODE'], ['plain_text', 'LIMITS'], ['assets', 'ASSETS'], ['kv_namespace', 'KV'], ['r2_bucket', 'R2'], ['d1', 'D1'],
-    ['service', 'SVC'], ['vpc_service', 'VPC'], ['workflow', 'FLOW'], ['vectorize', 'VEC'], ['analytics_engine', 'AE'], ['ratelimit', 'RL'],
+    ['service', 'SVC'], ['vpc_service', 'VPC'], ['vectorize', 'VEC'], ['analytics_engine', 'AE'], ['ratelimit', 'RL'],
     ['durable_object_namespace', 'DO'], ['queue', 'Q'], ['ai', 'AI'], ['images', 'IMG'], ['version_metadata', 'VM'],
   ].map(([type, name]) => ({ type, name }));
   const workers = { 'example-service': worker({ versions: [version('v0', { bindings: remote })] }) };

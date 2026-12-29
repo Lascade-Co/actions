@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { build } from './build.mjs';
 import { main } from './cli.mjs';
@@ -13,7 +13,7 @@ const sha = 'a'.repeat(40);
 const live = 'c'.repeat(40);
 const mine = `Lascade-Co/example-service@${live} folder=example-helper`;
 const context = 'service-deploy/production/example-helper';
-const bindings = [{ type: 'ai', name: 'AI' }, { type: 'vectorize', name: 'INDEX' }, { type: 'workflow', name: 'JOB' }, { type: 'd1', name: 'DB' }];
+const bindings = [{ type: 'ai', name: 'AI' }, { type: 'vectorize', name: 'INDEX' }, { type: 'workflow', name: 'JOB', workflow_name: 'example-helper', class_name: 'Job' }, { type: 'd1', name: 'DB' }];
 const version = (id, at, { message = mine, trigger = 'version_upload' } = {}) => ({
   id, number: at, metadata: { source: 'wrangler', created_on: new Date(at * 1000).toISOString() },
   annotations: { ...(message ? { 'workers/message': message } : {}), 'workers/triggered_by': trigger },
@@ -45,7 +45,9 @@ function world(t, {
   const state = Object.fromEntries(Object.entries(workers ?? { [worker]: {} }).map(([name, own]) => [name, record(own)]));
   const uploads = [];
   const asked = [];
-  const cloudflare = async path => {
+  const cloudflare = async (path, options) => {
+    if (options?.method) return void (state[/\/scripts\/([^/]+)\//.exec(path)[1]].schedules = JSON.parse(options.body).map(item => item.cron));
+    if (path.endsWith('/subdomain')) return { enabled: false, previews_enabled: false };
     if (path.includes('/services/')) return { default_environment: { script: { last_deployed_from: deployedFrom } } };
     const name = /\/scripts\/([^/]+)\//.exec(path)?.[1];
     const own = state[name];
@@ -67,6 +69,8 @@ function world(t, {
   };
   const execute = (command, args, options) => {
     const config = JSON.parse(readFileSync(join(options.cwd, 'wrangler.json'), 'utf8'));
+    // A Worker with workflows is put live by a second command.
+    if (args[1] === 'versions' && args[2] === 'deploy') return void (state[config.name].serving = args[3].split('@')[0]);
     const message = args[args.indexOf('--message') + 1];
     const at = args.indexOf('--secrets-file');
     uploads.push({ config, message, secrets: at < 0 ? undefined : JSON.parse(readFileSync(args[at + 1], 'utf8')) });
@@ -74,6 +78,7 @@ function world(t, {
     next.annotations['workers/tag'] = args[args.indexOf('--tag') + 1];
     const own = state[config.name];
     own.history = [next, ...own.history];
+    if (args[1] === 'versions') return void appendFileSync(options.env.WRANGLER_OUTPUT_FILE_PATH, `${JSON.stringify({ type: 'version-upload', version_id: 'new' })}\n`);
     own.serving = 'new';
     own.schedules = config.triggers?.crons ?? own.schedules;
   };
