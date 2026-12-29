@@ -66,8 +66,8 @@ central staging access token and wraps the built entry so global `fetch` signs i
 staging hosts; keep production and the legacy alias free of both. See
 `docs/vinext-deployment.md` before changing the shared runner.
 A PR gets only the `previews` bindings and the `project_slug` that `main` already has
-(`assertGrantedByMain`, `assertProjectSlugOnMain` in `scripts/vinext/source.mjs`); check
-both before Infisical is read and before the upload.
+(`assertGrantedByMain`, `assertProjectSlugOnMain` in `scripts/vinext/source.mjs`): the slug
+is checked before Infisical is read, the bindings before the build and before the upload.
 The reusable trigger accepts source pushes and manual `workflow_dispatch`
 runs on `main` or `dev`.
 

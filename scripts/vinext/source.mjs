@@ -234,13 +234,16 @@ export async function assertGrantedByMain(plan, github) {
 // on main itself names, not only one that the request names.
 export async function assertProjectSlugOnMain(repo, sha, slug, github) {
   const line = new RegExp(`^\\s*project_slug:\\s*(['"]?)${slug}\\1\\s*(#.*)?$`, 'm');
-  const files = await github(`/repos/${repo}/contents/.github/workflows?ref=${sha}`);
+  const files = await github(`/repos/${repo}/contents/.github/workflows?ref=${sha}`).catch(error => {
+    if (/^API request failed \(404\)/.test(error.message)) return [];
+    throw error;
+  });
   assert(Array.isArray(files), 'Unexpected list of workflow files');
   for (const file of files.filter(found => found.type === 'file' && /\.ya?ml$/.test(found.name))) {
     const { content } = await github(`/repos/${repo}/contents/.github/workflows/${encodeURIComponent(file.name)}?ref=${sha}`);
     if (line.test(Buffer.from(content ?? '', 'base64').toString('utf8'))) return;
   }
-  throw new Error(`project_slug: ${slug} is not written in any workflow file on main, so it is not used. Add that line to the caller's workflow and merge it`);
+  throw new Error(`project_slug: ${slug} is not written in any workflow file on main, so it is not used. Add that line to the caller's workflow and merge it, without the workflow's push trigger if main must not deploy yet`);
 }
 
 // A closed-PR cleanup. A reopened PR is a quiet no-op before anything else is

@@ -74,6 +74,10 @@ sealed log says what to merge. `main` and `dev` deploys are not checked.
   `pr_previews: true`, which then asks for no Preview. Add `pr_previews: true` in the
   next one; that one gets its Preview.
 - **A new `project_slug`:** the same, merge the line first.
+- **A site moving here**, whose `main` has no deploy workflow yet: first merge
+  `wrangler.jsonc` and a `deploy.yml` with only the `pull_request` trigger. It
+  names the project and deploys nothing. The pull request that moves the site adds
+  `push`. Until then other pull requests ask for a Preview too, and fail.
 
 Not checked: whether a `previews` binding on `main` reaches a production resource.
 Reviewing it is up to whoever merges it.

@@ -90,6 +90,9 @@ test('the Infisical project must be one that a workflow on main names', async ()
   for (const line of ['project_slug: example-web-two', '# project_slug: example-web', 'project_slug: other']) {
     await assert.rejects(check('example-web', line), /not written in any workflow file on main/, line);
   }
+  // A site still moving here has no workflow folder on main at all.
+  const none = async path => Promise.reject(new Error(`API request failed (404) at ${path}`));
+  await assert.rejects(assertProjectSlugOnMain(repo, mainSha, 'example-web', none), /not written in any workflow file on main.*without the workflow's push trigger/);
 });
 
 test('a deploy refuses before anything is uploaded', async () => {
