@@ -81,8 +81,7 @@ red and the sealed log says what to merge.
   names the project and deploys nothing. The pull request that moves the site adds
   `push`. Until then other pull requests ask for a Preview too, and fail.
 
-Not checked: whether a `previews` binding on `main` reaches a production resource.
-Reviewing it is up to whoever merges it.
+Whoever merges a new binding reviews what it reaches.
 
 ## VPC Services
 
