@@ -63,6 +63,15 @@ jobs:
       path: ${{ steps.pin.outputs.path }}
       artifact: ${{ steps.pack.outputs.artifact }}
     steps:
+      # The artifact and the logs of a public repo are open to anyone.
+      - name: Require a private caller
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          [[ "$PRIVATE" == true ]] && exit
+          echo "::error::Only a private repo may fetch a helper: the artifact holds its source."
+          exit 1
+
       - name: Require the helper key
         env:
           HAS_KEY: ${{ secrets.helper_key != '' }}
