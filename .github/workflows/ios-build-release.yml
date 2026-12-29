@@ -168,15 +168,6 @@ jobs:
             /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:${WIDGET_PROFILE_BUNDLE_ID} string ${WIDGET_PROFILE_UUID}" ExportOptions.plist
           fi
 
-      - name: Cache SPM packages
-        uses: actions/cache@v5
-        with:
-          path: SourcePackages
-          key: spm-${{ runner.os }}-${{ steps.xcode-version.outputs.cache-key }}-${{ hashFiles('*.xcodeproj/project.pbxproj', '**/Package.resolved') }}
-          restore-keys: |
-            spm-${{ runner.os }}-${{ steps.xcode-version.outputs.cache-key }}-
-            spm-${{ runner.os }}-
-
       - name: Resolve SPM dependencies
         env:
           XCODE_SCHEME: ${{ steps.detect.outputs.scheme }}

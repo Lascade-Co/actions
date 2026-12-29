@@ -218,17 +218,7 @@ jobs:
       uses: gradle/actions/setup-gradle@v6
       with:
         add-job-summary: never
-        cache-read-only: false
-        cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
-        cache-cleanup: never
-        gradle-home-cache-includes: |-
-          caches/build-cache-1
-          notifications
-        gradle-home-cache-excludes: |-
-          wrapper
-          caches/modules-2
-          caches/transforms-*
-          caches/*/transforms
+        cache-disabled: true
     - name: Restore gradle OCI bundle
       uses: ./control/actions/gh-bundle-cache
       with:
@@ -405,17 +395,7 @@ jobs:
       uses: gradle/actions/setup-gradle@v6
       with:
         add-job-summary: never
-        cache-read-only: false
-        cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
-        cache-cleanup: never
-        gradle-home-cache-includes: |-
-          caches/build-cache-1
-          notifications
-        gradle-home-cache-excludes: |-
-          wrapper
-          caches/modules-2
-          caches/transforms-*
-          caches/*/transforms
+        cache-disabled: true
     - name: Restore gradle OCI bundle
       uses: ./control/actions/gh-bundle-cache
       with:

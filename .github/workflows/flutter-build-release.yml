@@ -258,8 +258,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          cache-overwrite-existing: true
-          cache-read-only: false
+          cache-disabled: true
           add-job-summary: never
 
       - name: Read .flutter-version
@@ -275,15 +274,6 @@ jobs:
         with:
           flutter-version: ${{ steps.flutter-version.outputs.version }}
           channel: stable
-          cache: true
-
-      - name: Cache Android project Gradle
-        uses: actions/cache@v5
-        with:
-          path: android/.gradle/
-          key: android-project-gradle-${{ runner.os }}-${{ hashFiles('pubspec.lock', 'android/**/*.gradle*', 'android/gradle.properties', 'android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            android-project-gradle-${{ runner.os }}-
 
       - name: Flutter pub get
         run: flutter pub get
@@ -560,19 +550,6 @@ jobs:
         with:
           flutter-version: ${{ steps.flutter-version.outputs.version }}
           channel: stable
-          cache: true
-
-      - name: Cache CocoaPods
-        uses: actions/cache@v5
-        with:
-          path: |
-            ios/Pods
-            ~/Library/Caches/CocoaPods
-            ~/.cocoapods/repos
-          key: pods-${{ runner.os }}-${{ steps.xcode-version.outputs.cache-key }}-${{ hashFiles('ios/Podfile', 'ios/Podfile.lock') }}
-          restore-keys: |
-            pods-${{ runner.os }}-${{ steps.xcode-version.outputs.cache-key }}-
-            pods-${{ runner.os }}-
 
       - name: Flutter pub get
         run: flutter pub get

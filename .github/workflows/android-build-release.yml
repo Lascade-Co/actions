@@ -134,12 +134,11 @@ jobs:
         with:
           distribution: microsoft
           java-version: '21'
-          cache: gradle
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          cache-read-only: false
+          cache-disabled: true
           add-job-summary: never
 
       - name: Increment Version Numbers
@@ -254,12 +253,11 @@ jobs:
         with:
           distribution: microsoft
           java-version: '21'
-          cache: gradle
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          cache-read-only: false
+          cache-disabled: true
           add-job-summary: never
 
       - name: Increment Version Numbers
