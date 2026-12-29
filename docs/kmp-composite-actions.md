@@ -25,6 +25,16 @@ build-cache state stays with `gradle/actions/setup-gradle`. Release jobs use `mo
 it only reports whether the exact tag exists, so that a missing bundle is still published.
 Nothing is published from our own Mac, whose folders keep what earlier jobs left.
 
+`check` does not look inside a bundle, so a broken one under an existing tag stays. KMP debug builds replace it
+(their restore fails, so they publish), but `amper-release` bundles are only ever published by releases: delete the
+broken version and the next release publishes it again. In the organization's Packages, open `ci-bundle-<name>`, or:
+
+```sh
+gh auth refresh -s read:packages,delete:packages
+gh api orgs/Lascade-Co/packages/container/ci-bundle-NAME/versions -q '.[] | [.id, (.metadata.container.tags | join(","))] | @tsv'
+gh api -X DELETE orgs/Lascade-Co/packages/container/ci-bundle-NAME/versions/ID
+```
+
 Restore tries the exact tag then the fallback, validating every archive path
 before extraction. Parent-relative toolchain symlinks are preserved when their
 complete link chain stays inside the selected cache root; absolute, cyclic and
