@@ -31,14 +31,14 @@ test('Infisical is used only in the deploy job, which runs none of the repo\'s c
   assert.equal(found[0][0], 'deploy');
   assert.match(found[0][1], /cli\.mjs secrets\n/);
   assert.doesNotMatch(jobs.deploy.join(''), /actions\/checkout|pnpm|check:deploy/);
-  assert.equal(where(/REPO_AGE_KEY/).every(([job]) => job === 'deploy'), true);
+  assert.deepEqual(where(/REPO_AGE_KEY/).map(([job]) => job), ['build', 'deploy']);
 });
 
 test('the build job installs, checks and bundles without keeping a token', () => {
-  const order = [/create-github-app-token/, /actions\/checkout/, /pnpm install --frozen-lockfile/, /pnpm run check:deploy/, /cli\.mjs build/, /seal-pack/].map(pattern => index('build', pattern));
+  const order = [/actions\/download-artifact/, /seal-unpack/, /pnpm install --frozen-lockfile/, /pnpm run check:deploy/, /cli\.mjs build/, /seal-pack/].map(pattern => index('build', pattern));
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   assert.ok(order.every(position => position >= 0));
-  assert.match(jobs.build[order[1]], /persist-credentials: false/);
+  assert.equal(where(/persist-credentials: false/)[0][0], 'plan');
   assert.doesNotMatch(jobs.build.slice(order[2]).join(''), /secrets\.|_TOKEN/);
 });
 

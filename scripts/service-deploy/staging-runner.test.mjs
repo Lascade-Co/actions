@@ -1,0 +1,176 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { main } from './cli.mjs';
+import { account, pkg, scratch } from './fixtures.test-helpers.mjs';
+import { stagingConfig } from './staging.test-helpers.mjs';
+
+const repo = 'Lascade-Co/example-service';
+const head = 'e'.repeat(40);
+const sha = 'a'.repeat(40);
+const next = 'b'.repeat(40);
+const request = (change = {}) => ({
+  repo, sha, source_run_url: `https://github.com/${repo}/actions/runs/1`, staging: true, pr_number: 13, pr_action: 'synchronize', ...change,
+});
+const pull = (number, commit) => ({
+  number, state: 'open', draft: false, user: { login: 'someone' },
+  head: { sha: commit, repo: { full_name: repo } }, base: { ref: 'main', repo: { full_name: repo } },
+});
+
+function api(t, { pulls = [], preview, secrets = [] } = {}) {
+  const calls = [];
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  let shown = preview;
+  globalThis.fetch = async (url, options = {}) => {
+    const { pathname, search } = new URL(url);
+    calls.push({ path: pathname, search, options });
+    const reply = body => ({ ok: true, status: 200, json: async () => body });
+    const missing = { ok: false, status: 404, json: async () => ({}) };
+    const file = text => reply({ type: 'file', encoding: 'base64', size: Buffer.byteLength(text), content: Buffer.from(text).toString('base64') });
+    if (pathname.endsWith('/contents/package.json')) return file(JSON.stringify(pkg()));
+    if (pathname.endsWith('/contents/wrangler.jsonc')) return file(JSON.stringify(stagingConfig()));
+    if (pathname.endsWith('/commits/heads/main')) return reply({ sha: head });
+    if (pathname.endsWith('/pulls')) return reply(pulls);
+    if (/\/pulls\/\d+$/.test(pathname)) return reply({ state: 'closed' });
+    if (pathname.includes('/statuses/')) return reply({});
+    if (pathname.endsWith('/universal-auth/login')) return reply({ accessToken: 'x' });
+    if (pathname.endsWith('/secrets/raw')) return reply({ secrets });
+    if (pathname.endsWith('/previews/staging/deployments/latest')) return shown ? reply({ result: shown }) : missing;
+    if (pathname.endsWith('/previews/staging')) {
+      const found = shown ? reply({ result: { id: 'p', name: 'staging', urls: [] } }) : missing;
+      // The fake Wrangler below deletes it.
+      if (calls.filter(call => call.path === pathname).length > 1) return missing;
+      return found;
+    }
+    throw new Error(`Unexpected request ${pathname}`);
+  };
+  return calls;
+}
+
+const env = (box, payload = request(), extra = {}) => ({ PAYLOAD_JSON: JSON.stringify(payload), GH_TOKEN: 't', GITHUB_OUTPUT: box.path('output'), ...extra });
+const outputs = box => Object.fromEntries(readFileSync(box.path('output'), 'utf8').trim().split('\n').map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+
+test('plan reads a pull request at its own head, whatever main is', async t => {
+  const box = scratch(t);
+  const calls = api(t);
+  await main('plan', env(box));
+  assert.equal(outputs(box).wrangler_version, '4.176.0');
+  assert.equal(outputs(box).superseded, undefined);
+  assert.ok(calls.filter(call => call.path.includes('/contents/')).every(call => call.search === `?ref=${sha}`));
+});
+
+test('when a pull request closes, plan picks the next one to build', async t => {
+  const box = scratch(t);
+  const calls = api(t, { pulls: [pull(14, next)] });
+  await main('plan', env(box, request({ pr_action: 'closed' })));
+  assert.deepEqual(JSON.parse(outputs(box).next), { number: 14, sha: next });
+  assert.equal(outputs(box).checkout, next);
+  assert.ok(calls.filter(call => call.path.includes('/contents/')).every(call => call.search === `?ref=${next}`));
+
+  const none = scratch(t);
+  api(t);
+  await main('plan', env(none, request({ pr_action: 'closed' })));
+  assert.deepEqual(outputs(none), { wrangler_version: '4.176.0' });
+});
+
+test('the next pull request builds as itself', async t => {
+  const box = scratch(t);
+  api(t);
+  await main('version', env(box, request({ pr_action: 'closed' }), { NEXT_PR: JSON.stringify({ number: 14, sha: next }) }));
+  assert.equal(outputs(box).wrangler_version, '4.176.0');
+});
+
+test('a pull request takes Infisical staging, a push takes prod', async t => {
+  const box = scratch(t);
+  const infisical = { INFISICAL_DOMAIN: 'https://infisical.example.com', INFISICAL_CLIENT_ID: 'i', INFISICAL_CLIENT_SECRET: 's' };
+  const { pr_number, pr_action, ...push } = request();
+  for (const [payload, environment] of [[request(), 'staging'], [request({ pr_action: 'closed' }), 'staging'], [push, 'prod']]) {
+    const calls = api(t);
+    await main('secrets', env(box, { ...payload, project_slug: 'example-slug' }, { ...infisical, SECRETS_FILE: box.path('s.json') }));
+    assert.match(calls.at(-1).search, new RegExp(`environment=${environment}&`));
+  }
+});
+
+test('closing with nothing to show next deletes the Preview that shows it', async t => {
+  const box = scratch(t);
+  box.write('wrangler.js', `require('node:fs').writeFileSync(${JSON.stringify(box.path('ran'))}, JSON.stringify(process.argv.slice(2)));`);
+  const calls = api(t, { preview: { id: 'd', annotations: { 'workers/message': `${repo}#13@${sha}`, 'workers/tag': 'run-1-x' }, env: {} } });
+  await main('deploy', env(box, request({ pr_action: 'closed' }), {
+    CLOUDFLARE_API_TOKEN: 't', CLOUDFLARE_ACCOUNT_ID: account, WRANGLER_BIN: box.path('wrangler.js'), RUN_ID: '7', BUILD_RESULT: 'skipped', PATH: process.env.PATH,
+  }));
+  assert.deepEqual(JSON.parse(readFileSync(box.path('ran'), 'utf8')).slice(0, 4), ['preview', 'delete', '--name', 'staging']);
+  assert.equal(outputs(box).state, 'deleted');
+  // The Worker's name comes from main, never from the pull request.
+  assert.ok(calls.filter(call => call.path.includes('/contents/')).every(call => call.search === `?ref=${head}`));
+});
+
+test('a staging status says which pull request is shown, at its address', async t => {
+  const cases = [
+    [{ STATUS_STATE: 'success', DEPLOY_STATE: 'deployed', STAGING_URL: 'https://staging.plugin.example.com' }, 'This pull request is on staging', 'https://staging.plugin.example.com'],
+    [{ STATUS_STATE: 'success', DEPLOY_STATE: 'superseded', DEPLOY_SHOWN: '14' }, 'Superseded: staging shows #14', 'https://example.com/run'],
+    [{ STATUS_STATE: 'failure' }, 'Staging deploy: failure', 'https://example.com/run'],
+  ];
+  for (const [extra, description, target_url] of cases) {
+    const calls = api(t);
+    await main('status', env(scratch(t), request(), { STATUS_URL: 'https://example.com/run', STAGING_URL: '', DEPLOY_SHOWN: '', ...extra }));
+    assert.equal(calls[0].path, `/repos/${repo}/statuses/${sha}`);
+    assert.deepEqual(JSON.parse(calls[0].options.body), { state: extra.STATUS_STATE, context: 'service-deploy/staging', target_url, description });
+  }
+});
+
+test('the pull request that takes a closed one\'s place gets the status', async t => {
+  const calls = api(t);
+  await main('status', env(scratch(t), request({ pr_action: 'closed' }), { STATUS_STATE: 'success', DEPLOY_STATE: 'deployed', STATUS_URL: 'https://example.com/run', NEXT_PR: JSON.stringify({ number: 14, sha: next }) }));
+  assert.equal(calls[0].path, `/repos/${repo}/statuses/${next}`);
+});
+
+// ---- workflows
+
+const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+const runner = read('.github/workflows/service-deploy-runner.yml');
+const job = name => runner.split(`\n  ${name}:\n`)[1].split(/\n {2}[a-z]+:\n/)[0];
+const trigger = read('.github/workflows/service-deploy-trigger.yml');
+
+test('the job that runs the repo\'s code has no key that reaches other repos', () => {
+  assert.doesNotMatch(job('build'), /CI_APP|create-github-app-token|actions\/checkout/);
+  assert.deepEqual([...job('build').matchAll(/secrets\.([A-Z_]+)/g)].map(match => match[1]), ['REPO_AGE_KEY']);
+  // The source arrives sealed from the job that holds the key and runs none of it.
+  assert.match(job('plan'), /actions\/checkout[^]*persist-credentials: false[^]*seal-pack --include-hidden "service-source/);
+  assert.doesNotMatch(job('plan'), /pnpm/);
+});
+
+test('a closed pull request with no successor goes straight to the deploy job', () => {
+  assert.match(job('build'), /if: needs\.plan\.outputs\.superseded != 'true' && \(github\.event\.client_payload\.pr_action != 'closed' \|\| needs\.plan\.outputs\.next != ''\)\n/);
+  assert.match(job('deploy'), /needs\.build\.result == 'success' \|\| github\.event\.client_payload\.pr_action == 'closed'/);
+  assert.match(job('deploy'), /RUN_ID: \$\{\{ github\.run_id \}\}/);
+  assert.match(job('deploy'), /BUILD_RESULT: \$\{\{ needs\.build\.result \}\}/);
+  assert.match(job('report'), /if: github\.event\.client_payload\.pr_action != 'closed' \|\| needs\.deploy\.outputs\.state == 'deployed'\n/);
+  assert.match(job('report'), /NEXT_PR: \$\{\{ needs\.plan\.outputs\.next \}\}/);
+  assert.match(job('deploy'), /permission-pull-requests: \$\{\{ github\.event\.client_payload\.pr_number && 'read' \|\| '' \}\}/);
+});
+
+// Runs the trigger's own script, as the runner will receive it.
+function payloadFor(values) {
+  const script = trigger.split('id: request\n')[1].split('        run: |\n')[1].split('\n      - ')[0].replace(/^ {10}/gm, '');
+  const box = { GITHUB_OUTPUT: '/dev/stdout', REPO: repo, SHA: sha, RUN_URL: `https://github.com/${repo}/actions/runs/1`, PROJECT_SLUG: '', FOLDER: '', WATCH: '', PR: '', PR_ACTION: '', PATH: process.env.PATH };
+  return JSON.parse(execFileSync('bash', ['-c', script], { env: { ...box, ...values }, encoding: 'utf8' }).replace(/^payload=/, ''));
+}
+
+test('the staging request names a pull request only when there is one', { skip: !existsSync('/usr/bin/jq') && !existsSync('/opt/homebrew/bin/jq') }, () => {
+  const base = { repo, sha, source_run_url: `https://github.com/${repo}/actions/runs/1`, staging: true };
+  assert.deepEqual(payloadFor({}), base);
+  assert.deepEqual(payloadFor({ PR: '12', PR_ACTION: 'closed', FOLDER: 'deploy/x', WATCH: 'api\nweb', PROJECT_SLUG: 'example-slug' }),
+    { ...base, project_slug: 'example-slug', folder: 'deploy/x', watch: 'api\nweb', pr_number: 12, pr_action: 'closed' });
+});
+
+test('only same-repository pull requests into main reach the staging request', () => {
+  const condition = trigger.split('\n  staging:\n')[1].split('\n    runs-on')[0];
+  for (const part of ["inputs.staging", "github.event.pull_request.head.repo.full_name == github.repository", "github.event.pull_request.base.ref == 'main'",
+    "github.actor != 'dependabot[bot]'", "!github.event.pull_request.draft || github.event.action == 'closed'", "github.ref == 'refs/heads/main'"]) {
+    assert.ok(condition.includes(part), part);
+  }
+  assert.match(trigger, /SHA: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
+  assert.match(trigger.split('\n  dispatch:\n')[1], /if: >-\n {6}!inputs\.staging &&/);
+});

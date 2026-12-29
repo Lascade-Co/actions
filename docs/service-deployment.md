@@ -10,7 +10,8 @@ The repo's code never runs in the job that holds the Cloudflare token.
 | `deploy` | installs the pinned Wrangler, checks the bundle, uploads it with `--no-bundle`, verifies | Cloudflare (upload step), Infisical (the step before) |
 | `report` | commit status `service-deploy/production` | none |
 
-Only `main` deploys. There are no previews and no `dev` or staging deploys.
+Only `main` deploys to production. There is no `dev` branch. Pull requests can be
+shown on one [shared staging Preview](#shared-staging-preview).
 
 ## Source repository contract
 
@@ -111,7 +112,8 @@ jobs:
 - A config with a top-level `main` and `env.production` deploys `env.production`
   only; its `name` is the Worker. The top level is for local work, and only its
   inheritable settings and `main` carry over.
-- `project_slug` and `assets` are refused with a folder.
+- `assets` are refused with a folder. `project_slug` needs `secrets.required` (see
+  [below](#secrets-and-schedules)).
 - A `status` event from this runner (`service-deploy/...`) never starts a
   request, so a caller cannot loop on its own result. Still filter on the context
   you wait for.
@@ -144,6 +146,54 @@ Anything else, a failed request included, deploys. So does asking again for the
 commit that is live: the run has marked it pending. Folder deploys take turns with
 all other service deploys; none is cancelled. The build and `check:deploy` run
 even when the Worker is then skipped.
+
+## Shared staging Preview
+
+`staging: true` shows pull requests on one Worker Preview named `staging`, at
+`staging.<production address>`. It shows one pull request at a time.
+
+```yaml
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, closed]
+permissions:
+  contents: read
+jobs:
+  deploy:
+    uses: Lascade-Co/actions/.github/workflows/service-deploy-trigger.yml@main
+    with:
+      staging: true
+      project_slug: your-infisical-project-slug
+    secrets:
+      central_dispatch_token: ${{ secrets.CENTRAL_DISPATCH_TOKEN }}
+```
+
+**Setup.** One Worker with a top-level `main` and no `env`, with a `previews`
+block on `main`. Turn Preview on for its custom domain (`previews_enabled`); the
+runner refuses `routes`, so this is set on the domain itself. `preview_urls`
+stays `false`: it is only for `workers.dev`.
+
+**What a pull request gets.** Open, not a draft, from this repo into `main`, at
+its current head: asked of GitHub, whatever the request says. Its Preview has the
+bindings and `vars` of its `previews` block and the `secrets.required` values from
+Infisical `staging`. Nothing of production's: a `previews` binding that reaches a
+resource production is bound to (as `main` declares it, or as it is live) is
+refused, and a run that changes production's version, secrets or schedules fails.
+`main`'s config says which Worker it is.
+
+**Who is shown.** The newest run wins; the Preview records it. An older run ends
+as superseded, saying which pull request is shown. When the shown one closes, the
+most recently updated open pull request takes its place, or the Preview is
+deleted. Closing any other changes nothing. A Preview that does not say what it
+shows is left alone: delete it by hand.
+
+**What this does not protect.** A pull request's code runs with the staging
+values it names, and it can name any value of the Infisical project given in the
+request. Everyone who can open one from a branch of the repo already holds the
+dispatch secret.
 
 ## What the config may hold
 
@@ -197,6 +247,11 @@ not intent: the repo's code runs in that job and could copy a file in first.
 Secrets already on a Worker stay. With a `project_slug`, Infisical's `prod`
 values go up to every Worker of the repo through `--secrets-file`; a value named
 like a binding or `var` is refused. Errors give counts of secrets, never names.
+
+With `folder` or `staging`, the config must list `secrets.required`, and only
+those names are taken from Infisical; the log says how many others there were. A
+service with a `project_slug` is never skipped as unchanged, since a secret can
+change without any commit.
 
 `vars` replace the Worker's plain settings. With `triggers.crons`, the schedules
 become exactly that list (`[]` removes them). Without it they are not touched,

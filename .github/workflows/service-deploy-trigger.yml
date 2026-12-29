@@ -20,6 +20,14 @@ on:
         required: false
         default: ''
         type: string
+      staging:
+        description: >-
+          Show pull requests on one shared Preview at staging.<production address>.
+          The caller adds pull_request types [opened, synchronize, reopened,
+          ready_for_review, closed] into main.
+        required: false
+        default: false
+        type: boolean
     secrets:
       central_dispatch_token:
         required: true
@@ -32,18 +40,13 @@ jobs:
     # A folder may also follow a commit status, such as another deploy's success,
     # but never this runner's own: that would ask again after every run.
     if: >-
+      !inputs.staging &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
       (inputs.folder && github.event_name == 'status' && github.event.state == 'success' && !startsWith(github.event.context, 'service-deploy/'))) &&
       github.ref == 'refs/heads/main' && !github.event.deleted
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Refuse a project slug with a folder
-        if: ${{ inputs.folder && inputs.project_slug }}
-        run: |
-          echo "project_slug is not allowed with a folder" >&2
-          exit 1
-
       - name: Request deployment of this exact commit
         if: ${{ !inputs.folder }}
         uses: peter-evans/repository-dispatch@v4
@@ -73,5 +76,50 @@ jobs:
               "sha": ${{ toJSON(github.event_name == 'status' && github.event.sha || github.sha) }},
               "source_run_url": ${{ toJSON(format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id)) }},
               "folder": ${{ toJSON(inputs.folder) }},
-              "watch": ${{ toJSON(inputs.watch) }}
+              "watch": ${{ toJSON(inputs.watch) }}${{ inputs.project_slug && format(', "project_slug": {0}', toJSON(inputs.project_slug)) || '' }}
             }
+
+  # Services with a staging Preview: pushes to main, and their own pull requests.
+  # What a request says about a pull request is checked again with GitHub.
+  staging:
+    if: >-
+      inputs.staging && (
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' && !github.event.deleted) ||
+      (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' &&
+      contains(fromJSON('["opened","synchronize","reopened","ready_for_review","closed"]'), github.event.action) &&
+      (!github.event.pull_request.draft || github.event.action == 'closed')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Describe the request
+        id: request
+        env:
+          REPO: ${{ github.repository }}
+          # On a pull request github.sha is a test merge commit: send its head.
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+          PROJECT_SLUG: ${{ inputs.project_slug }}
+          FOLDER: ${{ inputs.folder }}
+          WATCH: ${{ inputs.watch }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_ACTION: ${{ github.event.pull_request.number && github.event.action || '' }}
+        run: |
+          set -euo pipefail
+          payload="$(jq -cn --arg repo "$REPO" --arg sha "$SHA" --arg url "$RUN_URL" --arg slug "$PROJECT_SLUG" \
+            --arg folder "$FOLDER" --arg watch "$WATCH" --arg pr "$PR" --arg action "$PR_ACTION" '
+            {repo: $repo, sha: $sha, source_run_url: $url, staging: true}
+            + (if $slug == "" then {} else {project_slug: $slug} end)
+            + (if $folder == "" then {} else {folder: $folder, watch: $watch} end)
+            + (if $pr == "" then {} else {pr_number: ($pr | tonumber), pr_action: $action} end)')"
+          echo "payload=$payload" >> "$GITHUB_OUTPUT"
+
+      - name: Request the deployment
+        uses: peter-evans/repository-dispatch@v4
+        with:
+          token: ${{ secrets.central_dispatch_token }}
+          repository: Lascade-Co/actions
+          event-type: service-deploy
+          client-payload: ${{ steps.request.outputs.payload }}

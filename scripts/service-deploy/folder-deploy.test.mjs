@@ -24,7 +24,7 @@ const secretPut = (id, at) => version(id, at, { message: null, trigger: 'secret'
 function world(t, {
   versions = [version('v1', 1)], active, percentages, schedules = ['15 * * * *'], deployedFrom = 'wrangler',
   compare = { status: 'ahead', files: [{ filename: 'app/page.tsx' }] }, statuses = [{ context, state: 'success', description: 'Service deploy: success' }],
-  head = sha, worker = 'example-helper', adopt, request = folderPayload(), wrangler = folderConfig(), inputs = ['index.ts'], workers,
+  head = sha, worker = 'example-helper', adopt, request = folderPayload(), wrangler = folderConfig(), inputs = ['index.ts'], workers, secrets,
 } = {}) {
   const box = scratch(t);
   for (const path of ['app/example-helper/wrangler.jsonc', 'app/example-helper/index.ts', 'app/shared/auth.js', 'app/lib/other.js']) box.write(path, 'x');
@@ -68,7 +68,8 @@ function world(t, {
   const execute = (command, args, options) => {
     const config = JSON.parse(readFileSync(join(options.cwd, 'wrangler.json'), 'utf8'));
     const message = args[args.indexOf('--message') + 1];
-    uploads.push({ config, message });
+    const at = args.indexOf('--secrets-file');
+    uploads.push({ config, message, secrets: at < 0 ? undefined : JSON.parse(readFileSync(args[at + 1], 'utf8')) });
     const next = version('new', 1000, { message });
     next.annotations['workers/tag'] = args[args.indexOf('--tag') + 1];
     const own = state[config.name];
@@ -76,7 +77,9 @@ function world(t, {
     own.serving = 'new';
     own.schedules = config.triggers?.crons ?? own.schedules;
   };
+  if (secrets) box.write('secrets.json', JSON.stringify(secrets));
   const run = () => deploy(deployPlan, wrangler, {
+    secretsFile: secrets && box.path('secrets.json'),
     bundleRoot: box.path('bundle'), wranglerBin: '/tools/wrangler.js', execute, github, cloudflare, pause: async () => {},
     env: { PATH: '/bin', HOME: '/home/x', CLOUDFLARE_API_TOKEN: 't', CLOUDFLARE_ACCOUNT_ID: account, SERVICE_ADOPT: adopt },
   });
@@ -242,6 +245,13 @@ test('a folder request that main has moved past is superseded before anything is
   assert.equal(made.uploads.length, 0);
 });
 
+test('a folder sends only the required names, and a project slug always deploys', async t => {
+  const request = folderPayload({ project_slug: 'example-slug' });
+  // Secrets can change without any commit, so the files say nothing.
+  const made = await deployed(t, { request, secrets: { EXAMPLE_API_KEY: 'k', UNRELATED: 'x', CACHE: 'y' } });
+  assert.deepEqual(made.uploads[0].secrets, { EXAMPLE_API_KEY: 'k' });
+});
+
 test('an unchanged Worker is skipped even where an upload would be refused', async t => {
   await skipped(t, { deployedFrom: 'api' });
 });
@@ -316,7 +326,7 @@ test('a folder request can follow a successful commit status, at that commit', (
   const trigger = read('.github/workflows/service-deploy-trigger.yml');
   assert.match(trigger, /inputs\.folder && github\.event_name == 'status' && github\.event\.state == 'success'/);
   assert.match(trigger, /"sha": \$\{\{ toJSON\(github\.event_name == 'status' && github\.event\.sha \|\| github\.sha\) \}\},/);
-  assert.match(trigger, /inputs\.folder && inputs\.project_slug/);
+  assert.match(trigger, /inputs\.project_slug && format\(', "project_slug": \{0\}', toJSON\(inputs\.project_slug\)\)/);
 });
 
 test('the runner\'s own status never asks for another deploy', () => {
@@ -329,7 +339,7 @@ test('a superseded folder run starts no build and no deploy, and says so', () =>
   const runner = read('.github/workflows/service-deploy-runner.yml');
   const job = name => runner.split(`\n  ${name}:\n`)[1].split(/\n {2}[a-z]+:\n/)[0];
   assert.match(job('plan'), /superseded: \$\{\{ steps\.plan\.outputs\.superseded \}\}/);
-  assert.match(job('build'), /\n {4}if: needs\.plan\.outputs\.superseded != 'true'\n/);
+  assert.match(job('build'), /\n {4}if: needs\.plan\.outputs\.superseded != 'true' &&/);
   assert.match(job('deploy'), /needs: \[plan, build\]/);
   assert.match(job('report'), /STATUS_STATE: \$\{\{ \(needs\.plan\.outputs\.superseded == 'true' \|\| needs\.deploy\.result == 'success'\) && 'success' \|\| 'failure' \}\}/);
   assert.match(job('report'), /DEPLOY_STATE: \$\{\{ needs\.plan\.outputs\.superseded == 'true' && 'superseded' \|\| needs\.deploy\.outputs\.state \}\}/);

@@ -1,5 +1,5 @@
 name: Service Deploy
-run-name: "${{ github.event.client_payload.repo }} · Service deploy${{ github.event.client_payload.folder && format(' · {0}', github.event.client_payload.folder) || '' }}"
+run-name: "${{ github.event.client_payload.repo }} · Service deploy${{ github.event.client_payload.folder && format(' · {0}', github.event.client_payload.folder) || '' }}${{ github.event.client_payload.pr_number && format(' · pr #{0}', github.event.client_payload.pr_number) || '' }}"
 
 on:
   repository_dispatch:
@@ -13,15 +13,18 @@ defaults:
     shell: seal-bash {0}
 
 # The job that holds the Cloudflare token runs nothing from the source repo:
-# plan (check the request) -> build (the repo's code, no Cloudflare or Infisical
-# credential) -> deploy (upload the built bundle) -> report. Each job reads the
-# source files at the dispatched commit itself. All jobs use the `production`
+# plan (check the request, check the source out and seal it) -> build (the repo's
+# code, with no key that reaches another repo) -> deploy (upload the built bundle)
+# -> report. Each job reads the source files at the commit itself. All jobs use the `production`
 # environment, where this repository keeps its central secrets (seal policy).
 jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
       superseded: ${{ steps.plan.outputs.superseded }}
+      # For a closed pull request: the one to show in its place, and its commit.
+      next: ${{ steps.plan.outputs.next }}
+      checkout: ${{ steps.plan.outputs.checkout }}
     environment: production
     timeout-minutes: 5
     steps:
@@ -44,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/service-deploy control/scripts/vinext
-          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
             mv "control/$file.tmp" "control/$file"
@@ -66,6 +69,7 @@ jobs:
           repositories: ${{ steps.preflight.outputs.repo_name }}
           permission-contents: read
           permission-statuses: write
+          permission-pull-requests: ${{ github.event.client_payload.pr_number && 'read' || '' }}
 
       - name: Check the request, the commit and the source configuration
         id: plan
@@ -75,12 +79,39 @@ jobs:
         run: node control/scripts/service-deploy/cli.mjs plan
 
       - name: Mark source commit deployment pending
+        if: github.event.client_payload.pr_action != 'closed'
         env:
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
           GH_TOKEN: ${{ steps.status-token.outputs.token }}
           STATUS_STATE: pending
           STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
         run: node control/scripts/service-deploy/cli.mjs status
+
+      # Nothing of it runs here. The build job gets it sealed and needs no key
+      # that could reach another repo.
+      - name: Check out the commit to build
+        if: steps.plan.outputs.superseded != 'true' && (github.event.client_payload.pr_action != 'closed' || steps.plan.outputs.next != '')
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.event.client_payload.repo }}
+          ref: ${{ steps.plan.outputs.checkout || github.event.client_payload.sha }}
+          token: ${{ steps.status-token.outputs.token }}
+          path: app
+          persist-credentials: false
+
+      - name: Seal the source
+        if: steps.plan.outputs.superseded != 'true' && (github.event.client_payload.pr_action != 'closed' || steps.plan.outputs.next != '')
+        run: seal-pack --include-hidden "service-source-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" app/
+
+      - name: Upload the sealed source
+        if: steps.plan.outputs.superseded != 'true' && (github.event.client_payload.pr_action != 'closed' || steps.plan.outputs.next != '')
+        uses: actions/upload-artifact@v7
+        with:
+          name: service-source-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/seal/art/service-source-${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
       - name: Upload sealed log
         if: always()
@@ -93,8 +124,9 @@ jobs:
 
   build:
     needs: plan
-    # Only main's head is ever built: deploy is skipped with it.
-    if: needs.plan.outputs.superseded != 'true'
+    # Only main's head, or an open pull request's, is ever built. A closed pull
+    # request with no successor has nothing to build.
+    if: needs.plan.outputs.superseded != 'true' && (github.event.client_payload.pr_action != 'closed' || needs.plan.outputs.next != '')
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 20
@@ -118,7 +150,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/service-deploy control/scripts/vinext
-          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
             mv "control/$file.tmp" "control/$file"
@@ -130,24 +162,16 @@ jobs:
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
         run: node control/scripts/service-deploy/cli.mjs preflight
 
-      - name: Mint read-only source checkout token
-        id: checkout-token
-        uses: actions/create-github-app-token@v3
+      - name: Download the sealed source
+        uses: actions/download-artifact@v8
         with:
-          client-id: ${{ secrets.CI_APP_CLIENT_ID }}
-          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
-          owner: ${{ steps.preflight.outputs.owner }}
-          repositories: ${{ steps.preflight.outputs.repo_name }}
-          permission-contents: read
+          name: service-source-${{ github.run_id }}-${{ github.run_attempt }}
+          path: source
 
-      - name: Check out the requested commit
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ github.event.client_payload.repo }}
-          ref: ${{ github.event.client_payload.sha }}
-          token: ${{ steps.checkout-token.outputs.token }}
-          path: app
-          persist-credentials: false
+      - name: Unseal the source
+        env:
+          REPO_AGE_KEY: ${{ secrets.REPO_AGE_KEY }}
+        run: seal-unpack source app
 
       - name: Set up the project's pinned pnpm version
         uses: pnpm/action-setup@v6.0.8
@@ -169,6 +193,7 @@ jobs:
       - name: Bundle every deployment without uploading
         env:
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          NEXT_PR: ${{ needs.plan.outputs.next }}
           APP_ROOT: ${{ github.workspace }}/app
           BUNDLE_ROOT: ${{ github.workspace }}/bundle
         run: node control/scripts/service-deploy/cli.mjs build
@@ -196,12 +221,16 @@ jobs:
 
   deploy:
     needs: [plan, build]
+    # A closing pull request must leave staging even when nothing was built.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build.result == 'success' || github.event.client_payload.pr_action == 'closed') }}
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 20
     outputs:
       state: ${{ steps.deploy.outputs.state }}
       since: ${{ steps.deploy.outputs.since }}
+      url: ${{ steps.deploy.outputs.url }}
+      shown: ${{ steps.deploy.outputs.shown }}
     # One upload at a time. A run may upload several Workers and a job has one
     # group, so all service deploys share it.
     concurrency:
@@ -228,7 +257,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/service-deploy control/scripts/vinext
-          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
             mv "control/$file.tmp" "control/$file"
@@ -251,10 +280,12 @@ jobs:
           permission-contents: read
           # Folders only: did the deploy of the commit now serving succeed?
           permission-statuses: ${{ github.event.client_payload.folder && 'read' || '' }}
+          permission-pull-requests: ${{ github.event.client_payload.pr_number && 'read' || '' }}
 
       - name: Read the pinned Wrangler version
         id: version
         env:
+          NEXT_PR: ${{ needs.plan.outputs.next }}
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
           GH_TOKEN: ${{ steps.source-token.outputs.token }}
         run: node control/scripts/service-deploy/cli.mjs version
@@ -265,17 +296,20 @@ jobs:
         run: npm install --prefix "$RUNNER_TEMP/service-tools" --no-audit --no-fund "wrangler@$WRANGLER_VERSION"
 
       - name: Download the bundle
+        if: needs.build.result == 'success'
         uses: actions/download-artifact@v8
         with:
           name: service-bundle-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifact
 
       - name: Unseal the bundle
+        if: needs.build.result == 'success'
         env:
           REPO_AGE_KEY: ${{ secrets.REPO_AGE_KEY }}
         run: seal-unpack artifact bundle
 
-      - name: Import production values from Infisical
+      - name: Import values from Infisical
+        if: needs.build.result == 'success'
         env:
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
           INFISICAL_CLIENT_ID: ${{ secrets.INFISICAL_CLIENT_ID }}
@@ -287,6 +321,10 @@ jobs:
       - name: Upload each bundle and verify it
         id: deploy
         env:
+          NEXT_PR: ${{ needs.plan.outputs.next }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          # Orders pull requests on staging: the newest run wins.
+          RUN_ID: ${{ github.run_id }}
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
           GH_TOKEN: ${{ steps.source-token.outputs.token }}
           BUNDLE_ROOT: ${{ github.workspace }}/bundle
@@ -339,7 +377,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/service-deploy control/scripts/vinext
-          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access}.mjs; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
             mv "control/$file.tmp" "control/$file"
@@ -362,12 +400,16 @@ jobs:
           permission-statuses: write
 
       - name: Report the final deployment status to the source commit
+        if: github.event.client_payload.pr_action != 'closed' || needs.deploy.outputs.state == 'deployed'
         env:
+          NEXT_PR: ${{ needs.plan.outputs.next }}
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
           GH_TOKEN: ${{ steps.status-token.outputs.token }}
           STATUS_STATE: ${{ (needs.plan.outputs.superseded == 'true' || needs.deploy.result == 'success') && 'success' || 'failure' }}
           DEPLOY_STATE: ${{ needs.plan.outputs.superseded == 'true' && 'superseded' || needs.deploy.outputs.state }}
           DEPLOY_SINCE: ${{ needs.deploy.outputs.since }}
+          STAGING_URL: ${{ needs.deploy.outputs.url }}
+          DEPLOY_SHOWN: ${{ needs.deploy.outputs.shown }}
           STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
         run: node control/scripts/service-deploy/cli.mjs status
 
