@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { assert } from '../vinext/config.mjs';
 import { run } from '../vinext/build.mjs';
-import { bindingNames, previewConfig, settingsFor, targetsOf } from './contract.mjs';
+import { bindingNames, previewConfig, previewsBeyond, settingsFor, targetsOf } from './contract.mjs';
 import { checkArtifact, checkOwner, currentState, secretTypes } from './deploy.mjs';
 
 // The name is part of the address: staging.<production address>.
@@ -89,13 +89,13 @@ const liveFields = {
 };
 const liveTargets = versions => versions.flatMap(version => version.resources.bindings).flatMap(binding => {
   const [kind, field] = liveFields[binding.type] ?? [];
-  return kind && binding[field] ? [`${kind}:${binding[field]}`] : [];
+  return kind && binding[field] ? [`${kind}:${binding[field]}`.toLowerCase()] : [];
 });
 
 // Everything production reaches: as main declares it and as it is live.
 function productionTargets(base, worker, versions) {
   const declared = [base, base.env?.production ?? {}].flatMap(settings => [...targetsOf(settings).keys()]);
-  return new Set([...declared, ...liveTargets(versions), `services:${worker}`]);
+  return new Set([...declared, ...liveTargets(versions), `services:${worker}`.toLowerCase()]);
 }
 
 async function productionSnapshot(info, cloudflare) {
@@ -158,6 +158,9 @@ async function showOnStaging(plan, wrangler, { bundleRoot, secretsFile, base, re
   for (const [target, name] of targetsOf(settings.previews)) {
     assert(!production.has(target), `previews binding ${name} reaches the same resource as production`);
   }
+  // Unmerged code could otherwise bind any resource of the account.
+  const beyond = previewsBeyond(settings.previews, base.previews);
+  assert(beyond.length === 0, `previews binding(s) not on main as written here: ${beyond.join(', ')}. Merge the binding into main first; only vars may differ`);
 
   // Only what the config requires is taken from Infisical staging.
   const values = secretsFile ? JSON.parse(readFileSync(secretsFile, 'utf8')) : {};

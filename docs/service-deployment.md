@@ -202,6 +202,10 @@ bindings and `vars` of its `previews` block and the `secrets.required` values fr
 Infisical `staging`. Nothing of production's: a `previews` binding that reaches a
 resource production is bound to (as `main` declares it, or as it is live) is
 refused, and a run that changes production's version, secrets or schedules fails.
+
+Every `previews` binding of the pull request must also be in `previews` on
+`main`, field for field (ids without regard to case). A new or changed staging
+binding is merged before any pull request can use it. `vars` may differ.
 `main`'s config says which Worker it is.
 
 **Who is shown.** The newest run wins; the Preview records it. An older run ends

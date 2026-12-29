@@ -1,6 +1,7 @@
 // What a deploy request and a source repo may ask for. Anything not understood
 // here is refused: the upload config is written from these lists alone.
 import { posix } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { assert, normalizeProjectSlug, resourceBindingNames } from '../vinext/config.mjs';
 
 // The upload relies on this version's --strict and source map behaviour.
@@ -222,6 +223,7 @@ function validateSettings(settings, where, folder) {
 }
 
 // The resource each binding reaches, as `kind:resource` with the binding's name.
+// Ids and resource names are compared without case, as Cloudflare may read them.
 // A class of the Worker's own, AI, images and the like are not a shared resource.
 export function targetsOf(settings) {
   const targets = new Map();
@@ -229,11 +231,29 @@ export function targetsOf(settings) {
     if (!resourceField) continue;
     for (const entry of entriesOf(settings, key)) {
       if (key === 'durable_objects.bindings') {
-        if (entry.script_name) targets.set(`class:${entry.script_name}:${entry.class_name}`, entry.name);
-      } else targets.set(`${key.split('.')[0]}:${entry[resourceField]}`, entry[nameField] ?? entry[resourceField]);
+        if (entry.script_name) targets.set(`class:${entry.script_name}:${entry.class_name}`.toLowerCase(), entry.name);
+      } else targets.set(`${key.split('.')[0]}:${entry[resourceField]}`.toLowerCase(), entry[nameField] ?? entry[resourceField]);
     }
   }
   return targets;
+}
+
+// Names the code sees, or that name code: case matters in these.
+const exactFields = ['class_name', 'entrypoint'];
+
+// The `previews` bindings of a pull request that main's `previews` lacks, by
+// binding name. Every field counts.
+export function previewsBeyond(previews, main) {
+  const normal = (entry, nameField) => (plain(entry) ? Object.fromEntries(Object.entries(entry).map(([field, value]) =>
+    [field, typeof value === 'string' && field !== nameField && !exactFields.includes(field) ? value.toLowerCase() : value])) : entry);
+  return bindingKinds.flatMap(([key, nameField]) => {
+    if (key === 'assets' || key === 'queues.consumers') return [];
+    const name = nameField ?? 'binding';
+    const granted = entriesOf(main, key).map(entry => normal(entry, name));
+    return entriesOf(previews, key)
+      .filter(entry => !granted.some(found => isDeepStrictEqual(found, normal(entry, name))))
+      .map(entry => entry[name]);
+  });
 }
 
 const previewKeys = [...bindingLists, ...bindingObjects, 'vars', 'observability', 'limits', 'placement'];
@@ -254,7 +274,7 @@ function checkPreviews(settings) {
   checkBindings(previews, where);
   assert(!(previews.d1_databases ?? []).some(database => database.migrations_dir !== undefined), `${where}d1_databases declares migrations_dir: D1 migrations are not applied by this runner`);
   const production = targetsOf(settings);
-  production.set(`services:${settings.name}`, settings.name);
+  production.set(`services:${settings.name}`.toLowerCase(), settings.name);
   for (const [target, name] of targetsOf(previews)) {
     assert(!production.has(target), `previews binding ${name} reaches the same ${target.split(':')[0]} resource as production`);
   }

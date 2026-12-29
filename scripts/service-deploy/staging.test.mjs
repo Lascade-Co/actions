@@ -159,6 +159,54 @@ test('nothing production is bound to reaches the Preview, whatever the pull requ
   await refused(t, { wrangler: reaching(), base: { ...stagingConfig(), kv_namespaces: [] } }, /same resource as production/);
 });
 
+test('production\'s own id in capitals is still production\'s', async t => {
+  const wrangler = stagingConfig();
+  delete wrangler.kv_namespaces;
+  wrangler.previews.kv_namespaces = [{ binding: 'CACHE', id: 'PRODUCTION-CACHE' }];
+  await refused(t, { wrangler, base: structuredClone(wrangler), live: liveVersion() }, /same resource as production/);
+});
+
+// Unmerged code gets only what main already grants.
+const withPreviews = change => {
+  const wrangler = stagingConfig();
+  change(wrangler.previews);
+  return wrangler;
+};
+const granted = () => withPreviews(previews => {
+  previews.d1_databases = [{ binding: 'DB', database_name: 'example-staging', database_id: 'staging-db' }];
+  previews.services = [{ binding: 'API', service: 'example-api', entrypoint: 'Public' }];
+  previews.ai = { binding: 'AI' };
+});
+
+test('a preview binding that main does not have, field for field, is refused', async t => {
+  for (const [change, name] of [
+    [p => { p.d1_databases.push({ binding: 'OTHER', database_name: 'x', database_id: 'other-db' }); }, /OTHER/],
+    [p => { p.d1_databases[0].database_id = 'someone-elses-db'; }, /DB/],
+    [p => { p.services[0].entrypoint = 'Private'; }, /API/],
+    [p => { p.services[0].entrypoint = 'public'; }, /API/],
+    [p => { delete p.services[0].entrypoint; }, /API/],
+    [p => { p.services[0].binding = 'Api'; }, /Api/],
+    [p => { p.ai = { binding: 'OTHER_AI' }; }, /OTHER_AI/],
+    [p => { p.version_metadata = { binding: 'META' }; }, /META/],
+  ]) {
+    const wrangler = granted();
+    change(wrangler.previews);
+    await refused(t, { wrangler, base: granted() }, new RegExp(`not on main.*${name.source}.*[Mm]erge`, 's'));
+  }
+});
+
+test('vars may differ, ids may be written in another case, and a binding may be dropped', async t => {
+  for (const change of [
+    p => { p.vars = { MODE: 'other', EXTRA: 'y' }; },
+    p => { p.d1_databases[0].database_id = 'STAGING-DB'; },
+    p => { delete p.services; },
+  ]) {
+    const wrangler = granted();
+    change(wrangler.previews);
+    assert.equal((await world(t, { wrangler, base: granted() }).run()).state, 'deployed');
+  }
+});
+
 test('a required value missing from Infisical staging stops before anything is written', async t => {
   await refused(t, { values: { EXAMPLE_APP_CODE: 'code' } }, /EXAMPLE_ORIGIN/);
   const clash = stagingConfig();
