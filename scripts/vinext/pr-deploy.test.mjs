@@ -59,6 +59,8 @@ function prGithub({ pull = openPull, baseWrangler = nativeSource().wrangler } = 
   const github = async path => {
     paths.push(path);
     if (path === '/repos/Lascade-Co/example-web/pulls/42') return pull;
+    // Main's head is the base commit in these tests; main-grants.test.mjs has them apart.
+    if (path === '/repos/Lascade-Co/example-web/commits/main') return { sha: baseSha };
     if (path === `/repos/Lascade-Co/example-web/contents/wrangler.jsonc?ref=${baseSha}`) return githubFile(baseWrangler);
     throw new Error(`Unexpected GitHub path: ${path}`);
   };
@@ -588,6 +590,7 @@ function sourceFiles(url, sha = baseSha, wrangler = nativeSource().wrangler) {
   const fixture = nativeSource();
   if (url.pathname.endsWith('/contents/package.json') && url.searchParams.get('ref') === sha) return githubFile(fixture.pkg);
   if (url.pathname.endsWith('/contents/wrangler.jsonc') && url.searchParams.get('ref') === sha) return githubFile(wrangler);
+  if (url.pathname === '/repos/Lascade-Co/example-web/commits/main') return { sha };
   if (url.pathname.endsWith(`/git/commits/${sha}`)) return { tree: { sha: 'c'.repeat(40) } };
   if (url.pathname.endsWith(`/git/trees/${'c'.repeat(40)}`)) return { tree: [], truncated: false };
   return undefined;

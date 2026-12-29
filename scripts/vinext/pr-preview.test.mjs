@@ -254,6 +254,9 @@ async function cliPrepare(payload) {
       else if (url.pathname.endsWith('/contents/wrangler.jsonc')) value = githubFile(fixture.wrangler);
       else if (url.pathname.endsWith(`/git/commits/${payload.sha}`)) value = { tree: { sha: 'c'.repeat(40) } };
       else if (url.pathname.endsWith(`/git/trees/${'c'.repeat(40)}`)) value = { tree: [], truncated: false };
+      else if (url.pathname.endsWith('/commits/main')) value = { sha: 'd'.repeat(40) };
+      else if (url.pathname.endsWith('/contents/.github/workflows')) value = [{ type: 'file', name: 'deploy.yml' }];
+      else if (url.pathname.endsWith('/contents/.github/workflows/deploy.yml')) value = { content: Buffer.from('project_slug: example-web').toString('base64') };
       else assert.fail(`Unexpected URL: ${url}`);
       return new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } });
     };
