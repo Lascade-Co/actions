@@ -44,6 +44,8 @@ branch, PR number and title, commit SHA, step names, and lines starting `::add-m
 4. Artifacts: `seal-pack [--allow-empty] [--include-hidden] <name> <path>...` writes
    `$RUNNER_TEMP/seal/art/<name>/<name>.tgz.age`; upload that directory with `retention-days` of at most 7 days (the ceiling; shorter is fine). After a
    `download-artifact`, the next step runs `seal-unpack <dir> [<dest>]` with `REPO_AGE_KEY: ${{ secrets.REPO_AGE_KEY }}`.
+   `--recipient <file>` encrypts to another age public key instead of the repo's: a hand-over between two jobs of
+   one run, so that the receiving job needs no lasting key (see `docs/service-deployment.md`).
    No upload is unsealed: `actions/upload-pages-artifact` is rejected. An `upload-artifact` path is either
    `${{ runner.temp }}/seal/out/` (rule 2) or `${{ runner.temp }}/seal/art/<name>/`, and `seal-pack` refuses any
    file under `$RUNNER_TEMP/seal`.

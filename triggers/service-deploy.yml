@@ -16,5 +16,10 @@ jobs:
     # Only for a service that keeps its values in Infisical:
     # with:
     #   project_slug: your-infisical-project-slug
+    # For one shared staging address showing pull requests, set `staging: true`
+    # and add to `on:`
+    #   pull_request:
+    #     branches: [main]
+    #     types: [opened, synchronize, reopened, ready_for_review, closed]
     secrets:
       central_dispatch_token: ${{ secrets.CENTRAL_DISPATCH_TOKEN }}

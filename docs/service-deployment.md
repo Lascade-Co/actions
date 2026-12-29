@@ -5,12 +5,34 @@ The repo's code never runs in the job that holds the Cloudflare token.
 
 | Job | Runs | Credentials beyond the source token |
 | --- | --- | --- |
-| `plan` | checks the request, that the commit is the head of `main`, and the config | none |
-| `build` | `pnpm install --frozen-lockfile`, `pnpm run check:deploy`, then `wrangler deploy --dry-run --outdir` with the repo's own Wrangler | none |
+| `plan` | checks the request, that the commit may be deployed, and the config | none |
+| `source` | checks the commit out and seals it to `build`'s key; runs none of it | the CI App key, the repo age key |
+| `build` | `pnpm install --frozen-lockfile`, `pnpm run check:deploy`, then `wrangler deploy --dry-run --outdir` with the repo's own Wrangler | none: no secret at all |
 | `deploy` | installs the pinned Wrangler, checks the bundle, uploads it with `--no-bundle`, verifies | Cloudflare (upload step), Infisical (the step before) |
 | `report` | commit status `service-deploy/production` | none |
 
-Only `main` deploys. There are no previews and no `dev` or staging deploys.
+Only `main` deploys to production. There is no `dev` branch. Pull requests can be
+shown on one [shared staging Preview](#shared-staging-preview).
+
+## The source hand-over
+
+`build` runs the repo's code, so it holds no key that outlives the run. `source`
+and `build` run side by side:
+
+1. `build` makes an age key pair and uploads the public half.
+2. `source` waits for it, encrypts the checkout to it and uploads that.
+3. `build` waits, decrypts, deletes the private key, and only then runs anything
+   of the repo's. Code that found the key anyway would open its own source only.
+
+A wait allows the other job 30 minutes to get a runner and then 10 to deliver, and
+ends half a minute after it has finished without delivering. A lost connection or
+a server error is asked again. **After a failed `build`, use "Re-run all jobs"**: "Re-run failed
+jobs" leaves `source` out, and `build` says so. After a failed `deploy` either
+works, within the day the bundle is kept.
+
+Only jobs of a run can add artifacts to it. Code from an earlier attempt of the
+same run could plant a key for a later one; it would get that run's source, which
+it already had, and the real upload would then fail.
 
 ## Source repository contract
 
@@ -40,8 +62,8 @@ a dashboard edit makes such a version):
 
 - A message naming another repo stops the deploy. Vinext deploys count too. The
   repo is read without case, and the commit may be 7 to 40 characters.
-- With no repo named (the first deploy from here), the Worker's name must equal
-  the repo's name, or the actions variable `SERVICE_ADOPT` (production
+- With no repo named (the first deploy from here), a root deploy's Worker must
+  have the repo's name, or the actions variable `SERVICE_ADOPT` (production
   environment) must hold `Lascade-Co/<repo>:<worker>`. Entries are separated by
   spaces. Remove an entry after the first deploy. The variable's value shows in
   this public repo's step header.
@@ -77,6 +99,129 @@ jobs:
       crawl: false
       check_deploy: true
 ```
+
+## Workers in subfolders
+
+A repo can keep more Workers in folders beside its main one. Each is asked for by
+name, deploys only when it has changed, and has its own commit status,
+`service-deploy/production/<folder>`. Here a site asks for `example-helper` once
+its own deploy reports success:
+
+```yaml
+name: Deploy helpers
+on:
+  status:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  example-helper:
+    if: github.event_name == 'workflow_dispatch' || (github.event.context == 'vinext/production' && github.event.state == 'success')
+    uses: Lascade-Co/actions/.github/workflows/service-deploy-trigger.yml@main
+    with:
+      folder: example-helper
+      watch: shared
+    secrets:
+      central_dispatch_token: ${{ secrets.CENTRAL_DISPATCH_TOKEN }}
+```
+
+- `folder` and `watch` are relative paths without dot folders; `watch` takes one
+  per line. A watched path must exist.
+- `wrangler.jsonc` is the folder's. `package.json`, the lockfile, `check:deploy`
+  and Wrangler are the repo's. `main` is relative to the folder, and imports may
+  reach the rest of the repo.
+- A config with a top-level `main` and `env.production` deploys `env.production`
+  only; its `name` is the Worker. The top level is for local work, and only its
+  inheritable settings and `main` carry over.
+- `assets` are refused with a folder. `project_slug` needs `secrets.required` (see
+  [below](#secrets-and-schedules)).
+- A `status` event from this runner (`service-deploy/...`) never starts a
+  request, so a caller cannot loop on its own result. Still filter on the context
+  you wait for.
+- The upload message is `<repo>@<sha> folder=<folder>`. A Worker last deployed
+  from the root or another folder is refused, so a wrong `name` cannot replace
+  another Worker of the repo. To move one, an admin adds it to `SERVICE_ADOPT`.
+  A by-hand deploy must pass the same message.
+- A request for a commit that `main` has left ends as superseded before any of
+  it is read or built: the newer commit is asked for on its own.
+- `watch` is for what the build depends on but the runner cannot see: an `.npmrc`,
+  a `tsconfig.json` that another extends, files beside shared code, or the source
+  of a generated file that git ignores: a change to it outside the folder would
+  otherwise end as "Unchanged".
+
+### When a folder is skipped
+
+The run ends as `Unchanged since <commit>; not deployed` and does not touch the
+Worker only when all of this holds:
+
+- the serving version, or one before it past secret changes only, names a commit
+  of this repo and folder;
+- that commit's last status for the folder says it was deployed, or unchanged
+  (a superseded run's success does not count);
+- the schedules match the config;
+- `main` is ahead of that commit, GitHub lists fewer than 300 changed files, and
+  none is in `folder`, `watch`, a file the build bundled, or the root's
+  `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml` or `tsconfig.json`.
+
+Anything else, a failed request included, deploys. So does asking again for the
+commit that is live: the run has marked it pending. Folder deploys take turns with
+all other service deploys; none is cancelled. The build and `check:deploy` run
+even when the Worker is then skipped.
+
+## Shared staging Preview
+
+`staging: true` shows pull requests on one Worker Preview named `staging`, at
+`staging.<production address>`. It shows one pull request at a time.
+
+```yaml
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, closed]
+permissions:
+  contents: read
+jobs:
+  deploy:
+    uses: Lascade-Co/actions/.github/workflows/service-deploy-trigger.yml@main
+    with:
+      staging: true
+      project_slug: your-infisical-project-slug
+    secrets:
+      central_dispatch_token: ${{ secrets.CENTRAL_DISPATCH_TOKEN }}
+```
+
+**Setup.** One Worker with a top-level `main` and no `env`, with a `previews`
+block on `main`. Turn Preview on for its custom domain (`previews_enabled`); the
+runner refuses `routes`, so this is set on the domain itself. `preview_urls`
+stays `false`: it is only for `workers.dev`.
+
+**What a pull request gets.** Open, not a draft, from this repo into `main`, at
+its current head: asked of GitHub, whatever the request says. Its Preview has the
+bindings and `vars` of its `previews` block and the `secrets.required` values from
+Infisical `staging`. Nothing of production's: a `previews` binding that reaches a
+resource production is bound to (as `main` declares it, or as it is live) is
+refused, and a run that changes production's version, secrets or schedules fails.
+
+Every `previews` binding of the pull request must also be in `previews` on
+`main`, field for field (ids without regard to case). A new or changed staging
+binding is merged before any pull request can use it. `vars` may differ.
+`main`'s config says which Worker it is.
+
+The Wrangler that uploads a pull request is the one `main`'s `package.json`
+pins (4.176.0 if it pins none this runner can use), never the pull request's.
+
+**Who is shown.** The newest run wins; the Preview records it. An older run ends
+as superseded, saying which pull request is shown. When the shown one closes, the
+most recently updated open pull request takes its place, or the Preview is
+deleted. Closing any other changes nothing. A Preview that does not say what it
+shows is left alone: delete it by hand.
+
+**What this does not protect.** A pull request's code runs with real staging
+values: it can list any value of the project `main` names in `secrets.required`,
+and use every staging binding `main` grants. Everyone who can open one from a
+branch of the repo already holds the dispatch secret.
 
 ## What the config may hold
 
@@ -130,6 +275,14 @@ not intent: the repo's code runs in that job and could copy a file in first.
 Secrets already on a Worker stay. With a `project_slug`, Infisical's `prod`
 values go up to every Worker of the repo through `--secrets-file`; a value named
 like a binding or `var` is refused. Errors give counts of secrets, never names.
+
+With `folder` or `staging`, the `project_slug` must be written as
+`project_slug: <name>` in a workflow file on `main`; a request cannot name another
+project. A close request is checked only when another pull request takes the closed
+one's place. The config must list `secrets.required`, and only
+those names are taken from Infisical; the log says how many others there were. A
+service with a `project_slug` is never skipped as unchanged, since a secret can
+change without any commit.
 
 `vars` replace the Worker's plain settings. With `triggers.crons`, the schedules
 become exactly that list (`[]` removes them). Without it they are not touched,

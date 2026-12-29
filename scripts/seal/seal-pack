@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
-# seal-pack [--allow-empty] [--include-hidden] <artifact-name> <path-or-glob>...
+# seal-pack [--allow-empty] [--include-hidden] [--recipient <file>] <artifact-name> <path-or-glob>...
 # Selects files the way actions/upload-artifact does: each pattern's matches with
 # directories expanded, hidden files and dirs left out unless --include-hidden, and
 # the archive root taken from the patterns' search paths. It tars them, encrypts
 # the tarball to the repo key and prints the directory that holds
 # <artifact-name>.tgz.age, ready for actions/upload-artifact. It refuses any match
 # whose real path is under $RUNNER_TEMP/seal (the job's mask list and logs).
+# --recipient encrypts to the age public key in <file> in place of the repo key: a
+# hand-over to another job of the same run, which made that key pair for it.
 set -euo pipefail
 
-usage() { echo "usage: seal-pack [--allow-empty] [--include-hidden] <artifact-name> <path-or-glob>..." >&2; exit 2; }
+usage() { echo "usage: seal-pack [--allow-empty] [--include-hidden] [--recipient <file>] <artifact-name> <path-or-glob>..." >&2; exit 2; }
 allow_empty=
 include_hidden=0
+recipient=
 while [ $# -gt 0 ]; do
   case "$1" in
     --allow-empty) allow_empty=1; shift ;;
     --include-hidden) include_hidden=1; shift ;;
+    --recipient) [ $# -ge 2 ] && [ -n "$2" ] || usage; recipient=$2; shift 2 ;;
     -*) usage ;;
     *) break ;;
   esac
@@ -30,6 +34,11 @@ seal="${RUNNER_TEMP:?}/seal"
 age="$seal/bin/age"
 key="$seal/repo-key.pub"
 [ -x "$age" ] && [ -s "$key" ] || { echo "seal-pack: toolkit is not installed" >&2; exit 1; }
+if [ -n "$recipient" ]; then
+  [ -f "$recipient" ] && [[ "$(cat "$recipient")" =~ ^age1[02-9ac-hj-np-z]{58}$ ]] ||
+    { echo "seal-pack: the recipient file is not a single age1... line" >&2; exit 1; }
+  key=$recipient
+fi
 dir="$seal/art/$name"
 rm -rf "$dir"
 mkdir -p "$dir"

@@ -1,6 +1,7 @@
 // What a deploy request and a source repo may ask for. Anything not understood
 // here is refused: the upload config is written from these lists alone.
 import { posix } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { assert, normalizeProjectSlug, resourceBindingNames } from '../vinext/config.mjs';
 
 // The upload relies on this version's --strict and source map behaviour.
@@ -11,17 +12,62 @@ const atLeast = (version, minimum) => {
   return first === -1 || parts[first] > minimum[first];
 };
 
+export const minimumWranglerVersion = minimumWrangler.join('.');
+// An exact version this runner can use, or the minimum.
+export const usableWranglerVersion = version => (typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) && atLeast(version, minimumWrangler)
+  ? version : minimumWranglerVersion);
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// A folder or watched path: relative, plain segments, none starting with a dot.
+const repoPath = /^[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
+
+// The version message of every upload. A folder's upload says which folder, so
+// that two Workers of one repo cannot be confused.
+export const uploadMessage = ({ repo, sha, folder }) => `${repo}@${sha}${folder ? ` folder=${folder}` : ''}`;
+
+function folderFields({ folder, watch }, repo) {
+  const given = value => value !== undefined && value !== '';
+  if (!given(folder)) {
+    assert(!given(watch), 'watch needs a folder');
+    return {};
+  }
+  assert(typeof folder === 'string' && repoPath.test(folder), 'Invalid folder: give a relative path inside the repo');
+  assert(!given(watch) || typeof watch === 'string', 'Invalid watch: give relative paths, one per line');
+  const paths = (watch ?? '').split('\n').map(line => line.trim()).filter(Boolean);
+  assert(paths.every(path => repoPath.test(path)), 'Invalid watch: give relative paths inside the repo, one per line');
+  // Cloudflare may cut a longer message, and the folder is at its end.
+  assert(uploadMessage({ repo, sha: '0'.repeat(40), folder }).length <= 100, 'The folder path is too long to record in the version message');
+  return { folder, watch: paths };
+}
+
+// The two commit statuses that mean the commit's code is the Worker's: a later
+// run may only skip on top of one of these. Superseded runs report success too.
+export const deployedDescription = 'Service deploy: success';
+export const unchangedDescription = since => `Unchanged since ${since.slice(0, 12)}; not deployed`;
+export const saysDeployed = description => description === deployedDescription || /^Unchanged since [a-f0-9]{12}; not deployed$/.test(description ?? '');
+
+const pullActions = ['opened', 'synchronize', 'reopened', 'ready_for_review', 'closed'];
+
+// `staging` switches the shared Preview on. A pull request number only selects
+// that path: everything about the pull request is then asked of GitHub.
+function stagingFields({ staging, pr_number, pr_action }) {
+  assert(staging === undefined || staging === true, 'staging must be true or left out');
+  if (pr_number === undefined && pr_action === undefined) return staging ? { staging } : {};
+  assert(staging, 'Unsupported request field: pr_number (a pull request needs staging)');
+  assert(Number.isInteger(pr_number) && pr_number >= 1 && pr_number <= 9999999, 'pr_number must be a pull request number');
+  assert(pullActions.includes(pr_action), 'Invalid pr_action');
+  return { staging, pr_number, pr_action };
+}
 
 export function validatePayload(payload) {
   assert(plain(payload), 'Invalid deploy request');
-  for (const key of Object.keys(payload)) assert(['repo', 'sha', 'source_run_url', 'project_slug'].includes(key), `Unsupported request field: ${key}`);
+  for (const key of Object.keys(payload)) assert(['repo', 'sha', 'source_run_url', 'project_slug', 'folder', 'watch', 'staging', 'pr_number', 'pr_action'].includes(key), `Unsupported request field: ${key}`);
   const [, owner, repo_name] = /^(Lascade-Co)\/([A-Za-z0-9_.-]+)$/.exec(payload.repo) ?? [];
   assert(owner && repo_name !== '.' && repo_name !== '..', 'Only Lascade-Co repositories are supported');
   assert(typeof payload.sha === 'string' && /^[a-f0-9]{40}$/.test(payload.sha), 'An exact 40-character commit SHA is required');
   const run = `https://github.com/${payload.repo}/actions/runs/`;
   assert(typeof payload.source_run_url === 'string' && payload.source_run_url.startsWith(run) && /^\d+$/.test(payload.source_run_url.slice(run.length)), 'Invalid source run URL');
-  return { repo: payload.repo, sha: payload.sha, owner, repo_name, project_slug: normalizeProjectSlug(payload.project_slug) };
+  return { repo: payload.repo, sha: payload.sha, owner, repo_name, project_slug: normalizeProjectSlug(payload.project_slug), ...folderFields(payload, payload.repo), ...stagingFields(payload) };
 }
 
 // Wrangler's own split: these reach an env from the top level...
@@ -138,7 +184,8 @@ export const entryName = main => `${posix.basename(main).replace(/\.[^.]+$/, '')
 export function settingsFor(wrangler, env) {
   if (env === null) return wrangler;
   const own = wrangler.env[env];
-  return { ...Object.fromEntries(inherited.filter(key => wrangler[key] !== undefined).map(key => [key, wrangler[key]])), ...own };
+  // `main` reaches an env too, but is never copied to the upload config.
+  return { ...Object.fromEntries([...inherited, 'main'].filter(key => wrangler[key] !== undefined).map(key => [key, wrangler[key]])), ...own };
 }
 
 export const bindingNames = settings => {
@@ -148,12 +195,16 @@ export const bindingNames = settings => {
   return names;
 };
 
-function validateSettings(settings, where) {
+// Where a folder's config says `main` is, from the repo root.
+const fromRoot = (folder, path) => (folder && typeof path === 'string' && !posix.isAbsolute(path) ? posix.join(folder, path) : path);
+
+function validateSettings(settings, where, folder) {
   for (const key of ['workers_dev', 'preview_urls']) assert(settings[key] === false, `${where}${key} must be false`);
   assert(typeof settings.compatibility_date === 'string', `${where}compatibility_date is required`);
   assert(typeof settings.name === 'string' && /^[a-z0-9][a-z0-9-]{0,62}$/.test(settings.name), `${where}name is not a valid Worker name`);
   assert(typeof settings.account_id === 'string' && /^[a-f0-9]{32}$/.test(settings.account_id), `${where}account_id is missing or invalid`);
-  insideRepo(settings.main, `${where}main`);
+  insideRepo(fromRoot(folder, settings.main), `${where}main`);
+  assert(!folder || !settings.assets, `${where}assets are not supported for a folder yet`);
   for (const key of bindingLists) assert(settings[key] === undefined || (Array.isArray(settings[key]) && settings[key].every(plain)), `${where}${key} must be a list of bindings`);
   for (const key of [...bindingObjects, 'vars']) assert(settings[key] === undefined || plain(settings[key]), `${where}${key} must be an object`);
   for (const [key, allowed] of Object.entries(nestedKeys)) {
@@ -172,6 +223,64 @@ function validateSettings(settings, where) {
   checkBindings(settings, where);
   checkMigrations(settings.migrations, where);
   assert(!(settings.d1_databases ?? []).some(database => database.migrations_dir !== undefined), `${where}d1_databases declares migrations_dir: D1 migrations are not applied by this runner yet, so remove it and apply them yourself`);
+}
+
+// The resource each binding reaches, as `kind:resource` with the binding's name.
+// Ids and resource names are compared without case, as Cloudflare may read them.
+// A class of the Worker's own, AI, images and the like are not a shared resource.
+export function targetsOf(settings) {
+  const targets = new Map();
+  for (const [key, nameField, resourceField] of bindingKinds) {
+    if (!resourceField) continue;
+    for (const entry of entriesOf(settings, key)) {
+      if (key === 'durable_objects.bindings') {
+        if (entry.script_name) targets.set(`class:${entry.script_name}:${entry.class_name}`.toLowerCase(), entry.name);
+      } else targets.set(`${key.split('.')[0]}:${entry[resourceField]}`.toLowerCase(), entry[nameField] ?? entry[resourceField]);
+    }
+  }
+  return targets;
+}
+
+// Names the code sees, or that name code: case matters in these.
+const exactFields = ['class_name', 'entrypoint'];
+
+// The `previews` bindings of a pull request that main's `previews` lacks, by
+// binding name. Every field counts.
+export function previewsBeyond(previews, main) {
+  const normal = (entry, nameField) => (plain(entry) ? Object.fromEntries(Object.entries(entry).map(([field, value]) =>
+    [field, typeof value === 'string' && field !== nameField && !exactFields.includes(field) ? value.toLowerCase() : value])) : entry);
+  return bindingKinds.flatMap(([key, nameField]) => {
+    if (key === 'assets' || key === 'queues.consumers') return [];
+    const name = nameField ?? 'binding';
+    const granted = entriesOf(main, key).map(entry => normal(entry, name));
+    return entriesOf(previews, key)
+      .filter(entry => !granted.some(found => isDeepStrictEqual(found, normal(entry, name))))
+      .map(entry => entry[name]);
+  });
+}
+
+const previewKeys = [...bindingLists, ...bindingObjects, 'vars', 'observability', 'limits', 'placement'];
+
+// What one Preview, shared by every pull request, may be given.
+function checkPreviews(settings) {
+  const { previews } = settings;
+  const where = 'previews.';
+  assert(plain(previews), 'staging needs a previews block in wrangler.jsonc');
+  checkKeys(previews, where, previewKeys);
+  for (const key of bindingLists) assert(previews[key] === undefined || (Array.isArray(previews[key]) && previews[key].every(plain)), `${where}${key} must be a list of bindings`);
+  for (const key of [...bindingObjects, 'vars']) assert(previews[key] === undefined || plain(previews[key]), `${where}${key} must be an object`);
+  for (const [key, allowed] of Object.entries(nestedKeys)) {
+    for (const inner of Object.keys(previews[key] ?? {})) assert(allowed.includes(inner), `Unsupported key in wrangler.jsonc: ${where}${key}.${inner}`);
+  }
+  assert(!previews.queues?.consumers, `${where}queues.consumers is not allowed: a Preview would take production's messages`);
+  checkVarNames(previews.vars, '', where);
+  checkBindings(previews, where);
+  assert(!(previews.d1_databases ?? []).some(database => database.migrations_dir !== undefined), `${where}d1_databases declares migrations_dir: D1 migrations are not applied by this runner`);
+  const production = targetsOf(settings);
+  production.set(`services:${settings.name}`.toLowerCase(), settings.name);
+  for (const [target, name] of targetsOf(previews)) {
+    assert(!production.has(target), `previews binding ${name} reaches the same ${target.split(':')[0]} resource as production`);
+  }
 }
 
 // An assets folder is published, so it may hold no source of any Worker here,
@@ -193,10 +302,20 @@ export function plan(payload, { pkg, wrangler }) {
   assert(typeof pkg.scripts?.['check:deploy'] === 'string', 'Provide a check:deploy script in package.json');
   assert(plain(wrangler), 'wrangler.jsonc must hold an object');
 
-  const top = ['$schema', 'name', 'main', 'env', ...copied];
+  const top = ['$schema', 'name', 'main', 'env', ...copied, ...(request.staging ? ['previews'] : [])];
   checkKeys(wrangler, '', top);
+  assert(!request.staging || (wrangler.main !== undefined && wrangler.env === undefined), 'staging needs a single Worker: a top-level main and no env');
+  assert(!request.staging || !wrangler.assets, 'assets are not supported with staging yet: the Preview would run without them');
   let targets;
-  if (wrangler.main !== undefined) {
+  // A folder may keep a local Worker at the top and the real one in env.production.
+  if (request.folder && wrangler.main !== undefined && plain(wrangler.env?.production)) {
+    for (const [env, own] of Object.entries(wrangler.env)) {
+      assert(plain(own), 'Invalid env in wrangler.jsonc');
+      checkKeys(own, `env.${env}.`, ['name', 'main', ...copied]);
+    }
+    assert(wrangler.env.production.name !== undefined, 'env.production needs its own name');
+    targets = ['production'];
+  } else if (wrangler.main !== undefined) {
     assert(wrangler.env === undefined, 'A top-level main deploys one Worker, so env is not allowed with it');
     targets = [null];
   } else {
@@ -213,7 +332,14 @@ export function plan(payload, { pkg, wrangler }) {
   const deployments = targets.map(env => {
     const where = env === null ? '' : `env.${env}.`;
     const settings = settingsFor(wrangler, env);
-    validateSettings(settings, where);
+    validateSettings(settings, where, request.folder);
+    if (request.staging) checkPreviews(settings);
+    // Only these names are then taken from Infisical, so none arrives by surprise.
+    if (request.project_slug && (request.folder || request.staging)) {
+      const required = settings.secrets?.required;
+      assert(Array.isArray(required) && required.length && required.every(filled),
+        `${where}secrets.required must list the secrets when project_slug is used with a folder or staging`);
+    }
     account_id ??= settings.account_id;
     assert(settings.account_id === account_id, `${where}account_id differs: all Workers of one repo use one account`);
     return { worker: settings.name, env, crons: settings.triggers ? [...settings.triggers.crons] : null };
@@ -221,7 +347,12 @@ export function plan(payload, { pkg, wrangler }) {
   assert(new Set(deployments.map(d => d.worker)).size === deployments.length, 'Worker names must be distinct');
   const mains = targets.map(env => posix.normalize(settingsFor(wrangler, env).main));
   for (const env of targets) checkAssetsFolder(settingsFor(wrangler, env), mains, env === null ? '' : `env.${env}.`);
-  return { repo: request.repo, sha: request.sha, account_id, deployments, wrangler_version, infisical_project_slug: request.project_slug };
+  return {
+    repo: request.repo, sha: request.sha, account_id, deployments, wrangler_version, infisical_project_slug: request.project_slug,
+    ...(request.folder ? { folder: request.folder, watch: request.watch } : {}),
+    ...(request.staging ? { staging: true } : {}),
+    ...(request.pr_number ? { pr_number: request.pr_number } : {}),
+  };
 }
 
 // The only config the upload ever sees. `main` and the assets folder point into
@@ -231,5 +362,16 @@ export function uploadConfig(wrangler, deployment) {
   const result = { name: settings.name, main: `bundle/${entryName(settings.main)}`, no_bundle: true };
   for (const key of copied) if (settings[key] !== undefined) result[key] = structuredClone(settings[key]);
   if (result.assets) result.assets.directory = 'assets';
+  return result;
+}
+
+// What `wrangler preview` is given. Its bindings come from `previews` alone, and
+// nothing of production's is written beside them.
+export function previewConfig(wrangler, deployment) {
+  const settings = settingsFor(wrangler, deployment.env);
+  const result = { name: settings.name, main: `bundle/${entryName(settings.main)}`, no_bundle: true };
+  for (const key of ['account_id', 'compatibility_date', 'compatibility_flags', 'workers_dev', 'preview_urls', 'upload_source_maps', 'observability', 'limits', 'placement', 'migrations', 'previews']) {
+    if (settings[key] !== undefined) result[key] = structuredClone(settings[key]);
+  }
   return result;
 }
