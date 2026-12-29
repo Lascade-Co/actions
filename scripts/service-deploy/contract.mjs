@@ -6,13 +6,16 @@ import { assert, normalizeProjectSlug, resourceBindingNames } from '../vinext/co
 
 // The upload relies on this version's --strict and source map behaviour.
 const minimumWrangler = [4, 176, 0];
-export const minimumWranglerVersion = minimumWrangler.join('.');
 const atLeast = (version, minimum) => {
   const parts = version.split('.').map(Number);
   const first = parts.findIndex((part, i) => part !== minimum[i]);
   return first === -1 || parts[first] > minimum[first];
 };
 
+export const minimumWranglerVersion = minimumWrangler.join('.');
+// An exact version this runner can use, or the minimum.
+export const usableWranglerVersion = version => (typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) && atLeast(version, minimumWrangler)
+  ? version : minimumWranglerVersion);
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 // A folder or watched path: relative, plain segments, none starting with a dot.

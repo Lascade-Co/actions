@@ -7,7 +7,7 @@ import { assert } from '../vinext/config.mjs';
 import { request } from '../vinext/deploy.mjs';
 import { loadSecrets } from '../vinext/secrets.mjs';
 import { build } from './build.mjs';
-import { minimumWranglerVersion, plan, unchangedDescription, validatePayload } from './contract.mjs';
+import { minimumWranglerVersion, plan, unchangedDescription, usableWranglerVersion, validatePayload } from './contract.mjs';
 import { deploy } from './deploy.mjs';
 import { closeStaging, deployStaging, isShowable, nextPull, pullOf } from './staging.mjs';
 import { parseJsonc } from './jsonc.mjs';
@@ -102,12 +102,14 @@ export async function main(command, env = process.env) {
     assert(source.folder || pull !== undefined || await mainHead() === source.sha, 'The requested commit is not the head of main');
     output('wrangler_version', result.wrangler_version);
   } else if (command === 'version') {
-    // No head check: the deploy command reports a superseded commit itself.
-    const next = closed && chosen();
-    if (closed && !next) output('wrangler_version', minimumWranglerVersion);
-    else {
-      const effective = asPull(next);
-      output('wrangler_version', plan(effective, await fetchSource(validatePayload(effective), github)).wrangler_version);
+    // What is installed here runs beside the Cloudflare token, so for a pull
+    // request it is main's pin, never the pull request's.
+    if (pull !== undefined) {
+      const pkg = await readFile(source.repo, await mainHead(), 'package.json', github);
+      output('wrangler_version', usableWranglerVersion(pkg.devDependencies?.wrangler ?? pkg.dependencies?.wrangler));
+    } else {
+      // No head check: the deploy command reports a superseded commit itself.
+      output('wrangler_version', plan(payload, await fetchSource(source, github)).wrangler_version);
     }
   } else if (command === 'build') {
     const files = { pkg: readLocal(env.APP_ROOT, 'package.json'), wrangler: readLocal(env.APP_ROOT, configPath(source.folder)) };

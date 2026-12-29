@@ -252,6 +252,24 @@ test('secrets an earlier run left that this one does not send are cleared by sta
   assert.deepEqual(made.commands.map(call => Boolean(call.delete)), [true, false]);
 });
 
+// The pull request can change while the runner reads: the last look comes before
+// anything is deleted or uploaded.
+test('a pull request that changes between the two looks is not shown, and nothing is deleted', async t => {
+  for (const [change, expected] of [
+    [{ head: { sha: other, repo: { full_name: repo } } }, { state: 'superseded' }],
+    [{ state: 'closed' }, { state: 'superseded' }],
+    [{ draft: true }, { state: 'superseded' }],
+  ]) {
+    const made = world(t, { latest: showing(12, 100, { secrets: ['OLD_SECRET'] }) });
+    const first = pull(12);
+    let looks = 0;
+    made.options.github = async () => (looks++ === 0 ? first : { ...first, ...change });
+    assert.deepEqual(await made.run(), expected);
+    assert.deepEqual(made.commands, []);
+    assert.equal(looks, 2);
+  }
+});
+
 test('a run that changes production, or binds something not declared, fails', async t => {
   await assert.rejects(world(t, { touch: ({ production }) => { production.schedules = ['* * * * *']; } }).run(), /changed production/);
   await assert.rejects(world(t, { touch: ({ deployment }) => { deployment.env.EXTRA = { type: 'kv_namespace' }; } }).run(), /not declared/);

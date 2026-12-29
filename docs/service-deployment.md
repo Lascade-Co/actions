@@ -208,6 +208,9 @@ Every `previews` binding of the pull request must also be in `previews` on
 binding is merged before any pull request can use it. `vars` may differ.
 `main`'s config says which Worker it is.
 
+The Wrangler that uploads a pull request is the one `main`'s `package.json`
+pins (4.176.0 if it pins none this runner can use), never the pull request's.
+
 **Who is shown.** The newest run wins; the Preview records it. An older run ends
 as superseded, saying which pull request is shown. When the shown one closes, the
 most recently updated open pull request takes its place, or the Preview is

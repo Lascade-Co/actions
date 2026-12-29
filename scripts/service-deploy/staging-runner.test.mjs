@@ -18,7 +18,7 @@ const pull = (number, commit) => ({
   head: { sha: commit, repo: { full_name: repo } }, base: { ref: 'main', repo: { full_name: repo } },
 });
 
-function api(t, { pulls = [], preview, secrets = [], shownPull = pull(13, sha), workflows = {} } = {}) {
+function api(t, { pulls = [], preview, secrets = [], shownPull = pull(13, sha), workflows = {}, mainPin = '4.176.0', prPin = '4.176.0' } = {}) {
   const calls = [];
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
@@ -29,7 +29,12 @@ function api(t, { pulls = [], preview, secrets = [], shownPull = pull(13, sha), 
     const reply = body => ({ ok: true, status: 200, json: async () => body });
     const missing = { ok: false, status: 404, json: async () => ({}) };
     const file = text => reply({ type: 'file', encoding: 'base64', size: Buffer.byteLength(text), content: Buffer.from(text).toString('base64') });
-    if (pathname.endsWith('/contents/package.json')) return file(JSON.stringify(pkg()));
+    if (pathname.endsWith('/contents/package.json')) {
+      const own = pkg();
+      // main's pin and the pull request's differ.
+      own.devDependencies.wrangler = search === `?ref=${head}` ? mainPin : prPin;
+      return file(JSON.stringify(own));
+    }
     if (pathname.endsWith('/contents/wrangler.jsonc')) return file(JSON.stringify(stagingConfig()));
     if (pathname.endsWith('/commits/heads/main')) return reply({ sha: head });
     if (pathname.endsWith('/contents/.github/workflows')) return reply(Object.keys(workflows).map(name => ({ type: 'file', name })));
@@ -121,6 +126,18 @@ test('when a pull request closes, plan picks the next one to build', async t => 
   api(t);
   await main('plan', env(none, request({ pr_action: 'closed' })));
   assert.deepEqual(outputs(none), { wrangler_version: '4.176.0' });
+});
+
+// The Wrangler that runs beside the Cloudflare token is main's choice.
+test('a pull request is uploaded with the Wrangler main pins', async t => {
+  for (const [mainPin, installed] of [['4.180.0', '4.180.0'], ['4.149.0', '4.176.0'], ['^4.200.0', '4.176.0'], [undefined, '4.176.0']]) {
+    for (const change of [{}, { pr_action: 'closed' }]) {
+      const box = scratch(t);
+      api(t, { mainPin, prPin: '4.999.0' });
+      await main('version', env(box, request(change), change.pr_action ? { NEXT_PR: JSON.stringify({ number: 14, sha: next }) } : {}));
+      assert.equal(outputs(box).wrangler_version, installed, `${mainPin} ${JSON.stringify(change)}`);
+    }
+  }
 });
 
 test('the next pull request builds as itself', async t => {

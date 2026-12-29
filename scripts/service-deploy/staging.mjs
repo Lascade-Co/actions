@@ -181,6 +181,8 @@ async function showOnStaging(plan, wrangler, { bundleRoot, secretsFile, base, re
     // A newer run put another pull request there, which still stands.
     if ((await pullOf(plan.repo, shown.number, github)).state === 'open') return { state: 'superseded', shown: shown.number };
   }
+  // The last look, before anything is deleted or uploaded.
+  if (!await current()) return replaces ? close() : { state: 'superseded' };
   // Wrangler keeps a Preview's earlier secrets. Any we would not send now goes
   // with the Preview, which holds nothing that cannot be made again.
   const stale = Object.entries(latest?.env ?? {}).some(([name, binding]) => secretTypes.includes(binding?.type) && !required.includes(name));
@@ -196,7 +198,6 @@ async function showOnStaging(plan, wrangler, { bundleRoot, secretsFile, base, re
     const secretsPath = join(work, 'secrets.json');
     writeFileSync(secretsPath, JSON.stringify(chosen), { mode: 0o600 });
     const tag = `run-${runId}-${randomUUID().slice(0, 8)}`;
-    if (!await current()) return replaces ? close() : { state: 'superseded' };
     execute(process.execPath, [wranglerBin, 'preview', '--name', previewName, '--config', 'wrangler.json', '--json', '--ignore-base-config',
       '--tag', tag, '--message', `${plan.repo}#${plan.pr_number}@${plan.sha}`, ...(required.length ? ['--secrets-file', secretsPath] : [])],
     { cwd: directory, env: wranglerEnv(info, env), stdio: ['ignore', 'ignore', 'inherit'] });
