@@ -1,7 +1,8 @@
 name: Web Checks
 
-# Pull request checks for a private web repo. It uses no secrets; its logs stay in
-# the caller's repo, so it is not sealed. See docs/vinext-deployment.md.
+# Pull request checks for a private web repo. Its logs stay in the caller's repo, so
+# it is not sealed. The job that runs the site's code gets no secrets; the only one,
+# a site's helper key, stays in the helper job. See docs/vinext-deployment.md.
 on:
   workflow_call:
     inputs:
@@ -30,24 +31,143 @@ on:
         required: false
         default: false
         type: boolean
+      helper:
+        description: Name of the one Lascade-Co helper repo the site has as a submodule; needs helper_key
+        required: false
+        default: ''
+        type: string
+      build_env:
+        description: Harmless placeholder settings for the site's scripts, one NAME=value per line; never real values
+        required: false
+        default: ''
+        type: string
+    secrets:
+      helper_key:
+        description: Private half of a read-only deploy key of the helper repo
+        required: false
 
 permissions:
   contents: read
 
 jobs:
+  # A job of its own: the site's code could read a key that any step of its job had used.
+  # Nothing from the site or the helper may run here. Skipped without a helper.
+  helper:
+    if: inputs.helper != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: web-checks-helper-${{ github.workflow }}-${{ inputs.folder }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    outputs:
+      path: ${{ steps.pin.outputs.path }}
+      artifact: ${{ steps.pack.outputs.artifact }}
+    steps:
+      # The artifact and the logs of a public repo are open to anyone.
+      - name: Require a private caller
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          [[ "$PRIVATE" == true ]] && exit
+          echo "::error::Only a private repo may fetch a helper: the artifact holds its source."
+          exit 1
+
+      - name: Require the helper key
+        env:
+          HAS_KEY: ${{ secrets.helper_key != '' }}
+        run: |
+          [[ "$HAS_KEY" == true ]] && exit
+          echo "::error::No helper_key. Pass it in checks.yml. Pull requests from forks get no secrets; Dependabot's need it as a Dependabot secret."
+          exit 1
+
+      - name: Check out the calling repository
+        uses: actions/checkout@v7
+        with:
+          path: site
+          persist-credentials: false
+
+      - name: Download the helper check at this workflow's commit
+        env:
+          CONTROL_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-connrefused --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/helper.tmp" \
+            "https://raw.githubusercontent.com/Lascade-Co/actions/${CONTROL_SHA:?}/scripts/shared-base/helper.mjs"
+          test -s "$RUNNER_TEMP/helper.tmp"
+          mv "$RUNNER_TEMP/helper.tmp" "$RUNNER_TEMP/helper.mjs"
+
+      - name: Find the pinned helper commit
+        id: pin
+        working-directory: site
+        env:
+          HELPER: ${{ inputs.helper }}
+        run: node "$RUNNER_TEMP/helper.mjs" "$HELPER" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the helper at that commit
+        uses: actions/checkout@v7
+        with:
+          repository: Lascade-Co/${{ inputs.helper }}
+          ref: ${{ steps.pin.outputs.sha }}
+          path: helper
+          ssh-key: ${{ secrets.helper_key }}
+          persist-credentials: false
+
+      - name: Pack the helper without its git data
+        id: pack
+        env:
+          SHA: ${{ steps.pin.outputs.sha }}
+          ARTIFACT: web-checks-helper-${{ inputs.folder }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          test "$(git -C helper rev-parse HEAD)" = "${SHA:?}"
+          test ! -e helper/.gitmodules || { echo "::error::The helper has submodules of its own, which the checks do not fetch."; exit 1; }
+          tar -C helper --exclude=./.git -cf "$RUNNER_TEMP/helper.tar" .
+          echo "artifact=$ARTIFACT" >> "$GITHUB_OUTPUT"
+
+      - name: Hand the helper to the checks
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          path: ${{ runner.temp }}/helper.tar
+          if-no-files-found: error
+          retention-days: 1
+
   checks:
+    needs: helper
+    # Runs when the helper job is skipped, and fails below when a wanted helper is missing for
+    # any reason, a timeout included: GitHub counts a skipped check as passed.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
       group: web-checks-${{ github.workflow }}-${{ inputs.folder }}-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
-      # Full history: the shared folder check reads it. Submodules are not fetched.
+      - name: Stop without the helper
+        if: inputs.helper != '' && needs.helper.result != 'success'
+        run: |
+          echo "::error::The helper could not be fetched. See the helper job."
+          exit 1
+
+      # Full history: the shared folder check reads it. A submodule's folder stays empty here.
       - name: Check out the calling repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Download the helper
+        if: inputs.helper != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.helper.outputs.artifact }}
+          path: ${{ runner.temp }}/helper
+
+      - name: Put the helper in place
+        if: inputs.helper != ''
+        env:
+          HELPER_PATH: ${{ needs.helper.outputs.path }}
+        run: tar -C "${HELPER_PATH:?}" -xf "$RUNNER_TEMP/helper/helper.tar"
 
       - name: Set up the project's pinned pnpm version
         uses: pnpm/action-setup@v6.0.8
@@ -83,6 +203,19 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Set the placeholder settings
+        if: inputs.build_env != ''
+        env:
+          CONTROL_SHA: ${{ job.workflow_sha }}
+          SETTINGS: ${{ inputs.build_env }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-connrefused --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/settings.tmp" \
+            "https://raw.githubusercontent.com/Lascade-Co/actions/${CONTROL_SHA:?}/scripts/shared-base/settings.mjs"
+          test -s "$RUNNER_TEMP/settings.tmp"
+          mv "$RUNNER_TEMP/settings.tmp" "$RUNNER_TEMP/settings.mjs"
+          node "$RUNNER_TEMP/settings.mjs" <<< "$SETTINGS" >> "$GITHUB_ENV"
 
       - name: Run the deploy checks
         if: inputs.check_deploy

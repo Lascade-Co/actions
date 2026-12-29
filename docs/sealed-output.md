@@ -89,6 +89,9 @@ environment allows (`main`). The policy test fails the job otherwise.
 A workflow is exempt when its only trigger is `workflow_call` and no workflow here calls it via
 `uses: ./.github/workflows/...` (the `*-deploy-trigger.yml` files, `web-checks.yml` and `base-release.yml`, which run
 in callers' repos; `seal-policy.yml` is exempt too and seals itself). Called workflows are sealed. `pull_request` workflows must not use secrets; `pull_request_target` is banned.
+One exception: `web-checks.yml` takes an optional `helper_key`, a read-only deploy key of one helper repo. Only its
+`helper` job gets it, which runs no code of the calling repo; see
+[vinext-deployment.md](vinext-deployment.md#a-helper-submodule-and-placeholder-settings).
 `scripts/seal/test_workflow_policy.py` enforces all of this.
 
 ## Reading a run
