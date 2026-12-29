@@ -997,6 +997,7 @@ jobs:
     if: ${{ needs.check.outputs.publish == 'true' && needs['unit-tests'].result == 'success' }}
     outputs:
       url: ${{ steps.release.outputs.url }}
+      apk_url: ${{ steps.release.outputs.assets && fromJSON(steps.release.outputs.assets)[0].browser_download_url || steps.release.outputs.url }}
     steps:
       - name: Seal job output
         shell: bash
@@ -1320,7 +1321,7 @@ jobs:
           branch: ${{ needs.prepare.outputs.branch }}
           title: ${{ needs.prepare.outputs.title }}
           pr-url: ${{ needs.prepare.outputs.pr_url }}
-          link: ${{ needs['publish-android'].outputs.url }}
+          link: ${{ needs['publish-android'].outputs.apk_url }}
           results: "${{ format('Unit tests: {0} · Lint: {1} · Build: {2} · Publish: {3}', needs['unit-tests'].result, needs.check.result, needs.android.result, needs['publish-android'].result) }}"
           run-url: ${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }}
           github-token: ${{ github.token }}

@@ -741,6 +741,17 @@ jobs:
             Debug builds are ready: [Download](${{ steps.create_release.outputs.url }})
             Workflow run: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
 
+      # The release also holds the IPA, so pick the APK by name.
+      - name: Find the APK download link
+        if: steps.create_release.outcome == 'success'
+        id: apk-link
+        run: |
+          url=$(jq -r 'first(.[] | select(.name | endswith(".apk")) | .browser_download_url) // empty' <<<"$ASSETS")
+          echo "url=${url:-$RELEASE_URL}" >> "$GITHUB_OUTPUT"
+        env:
+          ASSETS: ${{ steps.create_release.outputs.assets }}
+          RELEASE_URL: ${{ steps.create_release.outputs.url }}
+
       - name: Send Telegram notification
         if: needs.build-android.result == 'success' && needs.build-ios.result == 'success' && steps.upload-android.outcome == 'success' && steps.upload-ios.outcome == 'success'
         continue-on-error: true
@@ -752,7 +763,7 @@ jobs:
           message: |
             *Debug Build Ready*
             PR: ${{ github.event.client_payload.title || 'Debug Build' }}
-            [Download](${{ steps.create_release.outputs.url }})
+            [Download APK](${{ steps.apk-link.outputs.url }})
 
       - name: Comment on PR if any build failed
         if: always() && (needs.build-android.result == 'failure' || needs.build-ios.result == 'failure' || steps.firebase-cli.outcome == 'failure' || steps.firebase-credentials.outcome == 'failure' || steps.upload-android.outcome == 'failure' || steps.upload-ios.outcome == 'failure')

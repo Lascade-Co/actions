@@ -175,6 +175,7 @@ jobs:
     # The AAB's parking draft ID and bare SHA-256 (empty unless the app opted into Play); play-publish re-checks both.
     outputs:
       url: ${{ steps.release.outputs.url }}
+      apk_url: ${{ steps.release.outputs.assets && fromJSON(steps.release.outputs.assets)[0].browser_download_url || steps.release.outputs.url }}
       play_park_id: ${{ steps.play-park.outputs.release_id }}
       play_park_sha256: ${{ steps.play-park.outputs.sha256 }}
     steps:
@@ -1096,7 +1097,7 @@ jobs:
           branch: ${{ needs.prepare.outputs.branch }}
           title: ${{ needs.prepare.outputs.title }}
           pr-url: ${{ needs.prepare.outputs.pr_url }}
-          link: ${{ needs.android.outputs.url }}
+          link: ${{ needs.android.outputs.apk_url }}
           results: "${{ format('Tests, build and publish: {0}{1}', needs.android.result, needs.prepare.outputs.play_package != '' && format(' · Play internal: {0}', needs['play-publish'].result) || '') }}"
           run-url: ${{ format('https://ci.lascade.com/?repo=actions&run={0}&attempt={1}', github.run_id, github.run_attempt) }}
           github-token: ${{ github.token }}
