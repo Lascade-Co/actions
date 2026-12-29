@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bindingKeys } from './config.mjs';
-import { assertBaseWorker, assertGrantedByMain, assertProjectSlugOnMain, previewBindingsBeyond } from './source.mjs';
+import { assertBaseWorker, assertGrantedByMain, assertProjectSlugOnMain, previewBindingsBeyond, resolveCleanup } from './source.mjs';
 import { deploy } from './deploy.mjs';
 
 const repo = 'Lascade-Co/example-web';
@@ -82,6 +82,41 @@ test('dev gets only what main has, before the build and before the upload', asyn
   });
   for (const plan of [native({ r2_buckets: [bucket] }), alias({ r2_buckets: [bucket] })]) await assert.rejects(uploading(plan), /DATA \(r2_buckets\)/);
   await assertGrantedByMain(native({ r2_buckets: [bucket] }), github({ main: config({ r2_buckets: [bucket] }) }));
+});
+
+const moved = [{ name: 'another-web' }, { account_id: 'e'.repeat(32) }];
+
+test('dev deploys to the Worker and account that main names', async () => {
+  for (const change of moved) for (const plan of [native({}), alias({})]) {
+    const answers = github({ main: { ...config({}), ...change } });
+    await assert.rejects(deploy(plan, {
+      bundleRoot: '/none', envFile: '/none', wranglerBin: '/none', env: {}, github: answers,
+      cloudflare: async () => assert.fail('no Cloudflare request'), execute: () => assert.fail('no upload'),
+    }), /must be the Worker name and account_id in wrangler\.jsonc on main/, JSON.stringify(change));
+  }
+  // Before main has the file there is nothing to compare with.
+  await assertGrantedByMain(native({}), github({ main: null }));
+});
+
+test('a pull request into dev deploys to the Worker and account that main names', async () => {
+  // Its own file and dev's agree; main's does not.
+  for (const change of moved) await assert.rejects(assertBaseWorker(plan({}), github({ main: { ...config({}), ...change } })), /must be the Worker name and account_id in wrangler\.jsonc on main/, JSON.stringify(change));
+});
+
+test('closing a pull request deletes only on the Worker and account that main names', async () => {
+  const payload = { repo, sha, branch: 'feat/x', pr_number: 42, pr_action: 'closed', source_run_url: `https://github.com/${repo}/actions/runs/1` };
+  const closing = main => {
+    const answers = github({ main });
+    return async path => {
+      if (path === `/repos/${repo}/pulls/42`) return { ...pull, state: 'closed' };
+      if (path === `/repos/${repo}/contents/package.json?ref=${baseSha}`) return file({ devDependencies: { wrangler: '4.176.0' } });
+      if (path === `/repos/${repo}/git/commits/${baseSha}`) return { tree: { sha: 'f'.repeat(40) } };
+      if (path === `/repos/${repo}/git/trees/${'f'.repeat(40)}`) return { tree: [] };
+      return answers(path);
+    };
+  };
+  for (const change of moved) await assert.rejects(resolveCleanup(payload, closing({ ...config({}), ...change })), /must be the Worker name and account_id in wrangler\.jsonc on main/, JSON.stringify(change));
+  for (const main of [config({}), null]) assert.equal((await resolveCleanup(payload, closing(main))).plan.project.worker_name, 'example-web');
 });
 
 test('without a previews block, dev is held to env.staging on main', async () => {

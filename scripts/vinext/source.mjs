@@ -218,17 +218,26 @@ export function previewBindingsBeyond(previews, main) {
   });
 }
 
-// Code that is not on main could otherwise bind any resource of the account. A
-// Preview, dev's included, is held to `previews` on main; the legacy dev upload,
-// which has no such block, to `env.staging`.
-export async function assertGrantedByMain(plan, github) {
-  const sha = await mainHead(plan.repo, github);
+// wrangler.jsonc at main's head, or undefined when main has none. The plan's Worker
+// and account must be the ones it names.
+async function wranglerOnMain({ repo, project }, github) {
+  const sha = await mainHead(repo, github);
   let main;
-  try { main = JSON.parse(await fileAtCommit({ repo: plan.repo, sha }, github, 'wrangler.jsonc')); }
+  try { main = JSON.parse(await fileAtCommit({ repo, sha }, github, 'wrangler.jsonc')); }
   catch (error) {
     if (error instanceof SyntaxError) throw new Error('wrangler.jsonc on main is not valid JSON');
-    if (!/^API request failed \(404\)/.test(error.message)) throw error;
+    if (/^API request failed \(404\)/.test(error.message)) return undefined;
+    throw error;
   }
+  assert(main?.name === project.worker_name && main.account_id === project.account_id, 'The Worker and account must be the Worker name and account_id in wrangler.jsonc on main. To change them, merge that to main first');
+  return main;
+}
+
+// Pull requests and dev deploy to the Worker that main names, with bindings that
+// main has: a Preview is held to `previews` there, dev's legacy upload, which has
+// no such block, to `env.staging`.
+export async function assertGrantedByMain(plan, github) {
+  const main = await wranglerOnMain(plan, github);
   const native = plan.project.preview_mode === 'native';
   const granted = native ? main?.previews : main?.env?.staging;
   const beyond = previewBindingsBeyond(native ? plan.project.preview_config : plan.project.environments.staging.bindings, granted);
@@ -247,7 +256,7 @@ export async function assertProjectSlugOnMain(repo, sha, slug, github) {
 // A closed-PR cleanup. A reopened PR is a quiet no-op before anything else is
 // read or checked: its reopen dispatch owns the Preview. Otherwise the dispatch
 // must be the closed PR's own last head from this repository, the base must be
-// main or dev, and the Worker comes from the base commit.
+// main or dev, and the Worker comes from the base commit and must be main's.
 export async function resolveCleanup(payload, github) {
   const { pr_number } = validateDispatch(payload);
   assert(dispatchRoute(payload) === 'cleanup', 'Preview cleanup runs only for closed pull requests');
@@ -256,5 +265,7 @@ export async function resolveCleanup(payload, github) {
   assertTrustedBase(pull, payload.repo);
   assert(pull.head?.sha === payload.sha && pull.head?.repo?.full_name === payload.repo, 'Cleanup dispatch is not the closed pull request head');
   const source = await fetchSourceFiles({ ...payload, sha: pull.base.sha }, github);
-  return { reopened: false, plan: cleanupPlan(payload, source) };
+  const plan = cleanupPlan(payload, source);
+  await wranglerOnMain(plan, github);
+  return { reopened: false, plan };
 }

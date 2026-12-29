@@ -653,7 +653,7 @@ test('CLI cleanup is bound to the closed PR head and deletes from the base Worke
 
   // The head renamed the Worker: cleanup still targets the base branch's Worker.
   const renamed = await runCli('cleanup', cleanupEnv, async (url, options) => {
-    const head = sourceFiles(url, base.sha, { ...nativeSource().wrangler, name: 'renamed-web' });
+    const head = !url.pathname.endsWith('/commits/main') && sourceFiles(url, base.sha, { ...nativeSource().wrangler, name: 'renamed-web' });
     if (head) return head;
     return cleanupResponder()(url, options);
   });

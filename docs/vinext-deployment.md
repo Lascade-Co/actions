@@ -59,6 +59,8 @@ A pull request's Preview, and `dev`, run code that is not on `main` with real st
 values. So they get only what `main` already has, whatever branch a pull request
 targets:
 
+- `name` and `account_id` must be those in `wrangler.jsonc` on `main`. Closing a pull
+  request follows the same rule.
 - Every binding in the `previews` block must be in `previews` on `main`, field for
   field. A `dev` without that block is held to `env.staging` on `main` instead.
   Fewer bindings, another order, and settings that bind nothing (`cache`,
