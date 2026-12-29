@@ -176,6 +176,7 @@ const granted = () => withPreviews(previews => {
   previews.d1_databases = [{ binding: 'DB', database_name: 'example-staging', database_id: 'staging-db' }];
   previews.services = [{ binding: 'API', service: 'example-api', entrypoint: 'Public' }];
   previews.ai = { binding: 'AI' };
+  previews.durable_objects = { bindings: [{ name: 'ROOM', class_name: 'Room' }] };
 });
 
 test('a preview binding that main does not have, field for field, is refused', async t => {
@@ -188,10 +189,11 @@ test('a preview binding that main does not have, field for field, is refused', a
     [p => { p.services[0].binding = 'Api'; }, /Api/],
     [p => { p.ai = { binding: 'OTHER_AI' }; }, /OTHER_AI/],
     [p => { p.version_metadata = { binding: 'META' }; }, /META/],
+    [p => { p.durable_objects.bindings[0].class_name = 'room'; }, /ROOM/],
   ]) {
     const wrangler = granted();
     change(wrangler.previews);
-    await refused(t, { wrangler, base: granted() }, new RegExp(`not on main.*${name.source}.*[Mm]erge`, 's'));
+    await refused(t, { wrangler, base: granted() }, new RegExp(`not on main.*${name.source}.*[Mm]erge.*or update your branch from main`, 's'));
   }
 });
 

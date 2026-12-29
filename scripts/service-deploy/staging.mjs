@@ -160,7 +160,7 @@ async function showOnStaging(plan, wrangler, { bundleRoot, secretsFile, base, re
   }
   // Unmerged code could otherwise bind any resource of the account.
   const beyond = previewsBeyond(settings.previews, base.previews);
-  assert(beyond.length === 0, `previews binding(s) not on main as written here: ${beyond.join(', ')}. Merge the binding into main first; only vars may differ`);
+  assert(beyond.length === 0, `previews binding(s) not on main as written here: ${beyond.join(', ')}. Merge the binding into main first, or update your branch from main; only vars may differ`);
 
   // Only what the config requires is taken from Infisical staging.
   const values = secretsFile ? JSON.parse(readFileSync(secretsFile, 'utf8')) : {};

@@ -9,46 +9,66 @@ import { pathToFileURL } from 'node:url';
 
 const again = 'Start it again with "Re-run all jobs": "Re-run failed jobs" leaves the other job out.';
 
-export async function waitForArtifact({ name, peer, directory, env = process.env, fetcher = fetch, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), clock = Date.now, seconds = 600 }) {
+// GitHub is asked this often, and a little more often once the other job ended.
+const every = 15000;
+// How long, and how often, to go on looking after the other job has ended.
+const lingering = 30000;
+const lingerEvery = 10000;
+const question = 30000;
+const download = 600000;
+
+// `seconds` counts from when the other job is first seen running; until then it
+// is waiting for a runner, which has its own limit.
+export async function waitForArtifact({ name, peer, directory, env = process.env, fetcher = fetch, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), clock = Date.now, seconds = 600, queuedSeconds = 1800 }) {
   const run = `${env.GITHUB_API_URL}/repos/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
-  const deadline = clock() + seconds * 1000;
-  // A server error is waited out like an absence; a refusal ends at once.
-  const get = async url => {
-    const response = await fetcher(url, { headers: { Authorization: `Bearer ${env.GH_TOKEN}`, Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(30000) });
+  // A lost connection and a server error are asked again; a refusal ends at once.
+  const get = async (url, read, limit = question) => {
+    let response;
+    try {
+      response = await fetcher(url, { headers: { Authorization: `Bearer ${env.GH_TOKEN}`, Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(limit) });
+    } catch {
+      return null;
+    }
     if (response.status >= 500) return null;
     if (!response.ok) throw new Error(`GitHub refused to show this run's ${name} (HTTP ${response.status})`);
-    return response;
+    try { return await read(response); } catch { return null; }
   };
-  const find = async () => {
-    const response = await get(`${run}/artifacts?name=${encodeURIComponent(name)}&per_page=100`);
-    return response && (await response.json()).artifacts.find(artifact => artifact.name === name && !artifact.expired);
+  const json = response => response.json();
+  const find = async () => (await get(`${run}/artifacts?name=${encodeURIComponent(name)}&per_page=100`, json))
+    ?.artifacts.find(artifact => artifact.name === name && !artifact.expired);
+  const unpack = bytes => {
+    const work = mkdtempSync(join(tmpdir(), 'handover-'));
+    try {
+      const archive = join(work, 'artifact.zip');
+      writeFileSync(archive, Buffer.from(bytes));
+      mkdirSync(directory, { recursive: true });
+      execFileSync('unzip', ['-q', '-o', archive, '-d', directory]);
+    } finally { rmSync(work, { recursive: true, force: true }); }
   };
+
+  const asked = clock();
+  let running, ended, conclusion;
   for (;;) {
-    let artifact = await find();
-    if (!artifact) {
-      const response = await get(`${run}/attempts/${env.GITHUB_RUN_ATTEMPT}/jobs?per_page=100`);
-      const job = response && (await response.json()).jobs.find(found => found.name === peer);
-      if (job?.status === 'completed') {
-        // It may have uploaded and ended between the two looks.
-        artifact = await find();
-        if (!artifact) throw new Error(`The ${peer} job ended (${job.conclusion}) without ${name}. ${again}`);
-      }
-    }
+    const artifact = await find();
     if (artifact) {
-      const response = await get(artifact.archive_download_url);
-      if (response) {
-        const work = mkdtempSync(join(tmpdir(), 'handover-'));
-        try {
-          const archive = join(work, 'artifact.zip');
-          writeFileSync(archive, Buffer.from(await response.arrayBuffer()));
-          mkdirSync(directory, { recursive: true });
-          execFileSync('unzip', ['-q', '-o', archive, '-d', directory]);
-          return;
-        } finally { rmSync(work, { recursive: true, force: true }); }
-      }
+      const bytes = await get(artifact.archive_download_url, response => response.arrayBuffer(), download);
+      if (bytes) return unpack(bytes);
+    } else {
+      const job = (await get(`${run}/attempts/${env.GITHUB_RUN_ATTEMPT}/jobs?per_page=100`, json))?.jobs.find(found => found.name === peer);
+      if (job?.status === 'completed') {
+        ended ??= clock();
+        conclusion = job.conclusion;
+      } else if (job?.status === 'in_progress') running ??= clock();
     }
-    if (clock() >= deadline) throw new Error(`${name} did not arrive within ${seconds} seconds. ${again}`);
-    await pause(5000);
+    // The list can show an upload some seconds after the job that made it ended.
+    if (ended !== undefined) {
+      if (clock() - ended >= lingering) throw new Error(`The ${peer} job ended (${conclusion}) without ${name}. ${again}`);
+    } else if (running !== undefined) {
+      if (clock() - running >= seconds * 1000) throw new Error(`${name} did not arrive within ${seconds} seconds. ${again}`);
+    } else if (clock() - asked >= queuedSeconds * 1000) {
+      throw new Error(`The ${peer} job was still waiting for a runner after ${queuedSeconds} seconds. ${again}`);
+    }
+    await pause(ended === undefined ? every : lingerEvery);
   }
 }
 

@@ -101,7 +101,9 @@ jobs:
     if: needs.plan.outputs.superseded != 'true' && (github.event.client_payload.pr_action != 'closed' || needs.plan.outputs.next != '')
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 20
+    # Up to 30 minutes waiting for the build job's runner, 10 for its key, and
+    # a large checkout.
+    timeout-minutes: 50
     permissions:
       contents: read
       actions: read
@@ -195,7 +197,8 @@ jobs:
     runs-on: ubuntu-latest
     # No environment and no secret: nothing the repo's code could dig out of this
     # runner opens anything but its own source.
-    timeout-minutes: 30
+    # The same waits for the source job, then the build itself.
+    timeout-minutes: 60
     permissions:
       contents: read
       actions: read

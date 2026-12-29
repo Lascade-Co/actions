@@ -99,12 +99,33 @@ test('a project slug is only taken for staging or a folder when a workflow on ma
   for (const workflows of [{}, { 'deploy.yml': '      project_slug: example-slug-two\n' }, { 'deploy.yml': '      # project_slug: example-slug\n' },
     { 'deploy.yml': '      other_project_slug: example-slug\n' }, { 'notes.md': '      project_slug: example-slug\n' }]) {
     const { pr_number, pr_action, ...push } = request(slug);
-    for (const payload of [request(slug), request({ ...slug, pr_action: 'closed' }), push]) {
+    const { staging, ...folder } = { ...push, folder: 'example-folder' };
+    for (const payload of [request(slug), push, folder]) {
       const calls = api(t, { workflows });
       await assert.rejects(main('plan', env(scratch(t), payload)), /project_slug: example-slug.*workflow file on main/s);
       assert.equal(calls.some(call => call.path.endsWith('.jsonc') || call.path.endsWith('.json')), false);
     }
   }
+});
+
+test('closing needs no slug when nothing is built, and a successor gets no secrets under an unnamed one', async t => {
+  const closing = request({ project_slug: 'example-slug', pr_action: 'closed' });
+  const alone = scratch(t);
+  const calls = api(t);
+  await main('plan', env(alone, closing));
+  assert.deepEqual(outputs(alone), { wrangler_version: '4.176.0' });
+  assert.equal(calls.some(call => call.path.includes('/.github/')), false);
+
+  // Another one would be built and sent that project's values.
+  const followed = scratch(t);
+  api(t, { pulls: [pull(14, next)] });
+  await main('plan', env(followed, closing));
+  assert.deepEqual(outputs(followed), { wrangler_version: '4.176.0' });
+
+  const named = scratch(t);
+  api(t, { pulls: [pull(14, next)], workflows: { 'deploy.yml': '      project_slug: example-slug\n' } });
+  await main('plan', env(named, closing));
+  assert.deepEqual(JSON.parse(outputs(named).next), { number: 14, sha: next });
 });
 
 test('a root request without staging takes its slug as before', async t => {
@@ -203,8 +224,9 @@ test('a failed build\'s bundle name is the one the deploy job asks for on a re-r
   assert.match(job('deploy'), /name: \$\{\{ needs\.build\.outputs\.bundle \}\}/);
   assert.match(job('source'), /if: needs\.plan\.outputs\.superseded != 'true' && \(github\.event\.client_payload\.pr_action != 'closed' \|\| needs\.plan\.outputs\.next != ''\)\n/);
   assert.match(job('source'), /ref: \$\{\{ needs\.plan\.outputs\.checkout \|\| github\.event\.client_payload\.sha \}\}/);
-  // A large checkout fits.
-  assert.match(job('source'), /timeout-minutes: 20\n/);
+  // The waits for the other job's runner fit inside each job's own limit.
+  assert.match(job('source'), /timeout-minutes: 50\n/);
+  assert.match(job('build'), /timeout-minutes: 60\n/);
 });
 
 test('a closed pull request with no successor goes straight to the deploy job', () => {

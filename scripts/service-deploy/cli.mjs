@@ -58,9 +58,13 @@ export async function main(command, env = process.env) {
   const asPull = next => (next ? { ...payload, sha: next.sha, pr_number: next.number, pr_action: 'synchronize' } : payload);
   const chosen = () => (env.NEXT_PR ? JSON.parse(env.NEXT_PR) : undefined);
 
-  if (command === 'plan' && source.project_slug && (source.staging || source.folder)) {
-    await checkProjectSlug(source.repo, await mainHead(), source.project_slug, github);
-  }
+  // Before anything of the repo is read for building. A close request builds
+  // only when another pull request takes its place, and is checked then: it must
+  // always be able to remove what is there.
+  const checkSlug = async () => {
+    if (source.project_slug && (source.staging || source.folder)) await checkProjectSlug(source.repo, await mainHead(), source.project_slug, github);
+  };
+  if (command === 'plan' && !closed) await checkSlug();
 
   if (command === 'preflight') {
     output('owner', source.owner);
@@ -71,6 +75,7 @@ export async function main(command, env = process.env) {
     let version = minimumWranglerVersion;
     if (next) {
       try {
+        await checkSlug();
         const effective = asPull(next);
         const result = plan(effective, await fetchSource(validatePayload(effective), github));
         describe(result);

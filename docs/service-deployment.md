@@ -24,8 +24,9 @@ and `build` run side by side:
 3. `build` waits, decrypts, deletes the private key, and only then runs anything
    of the repo's. Code that found the key anyway would open its own source only.
 
-Both waits end after 10 minutes, or as soon as the other job has finished without
-delivering. **After a failed `build`, use "Re-run all jobs"**: "Re-run failed
+A wait allows the other job 30 minutes to get a runner and then 10 to deliver, and
+ends half a minute after it has finished without delivering. A lost connection or
+a server error is asked again. **After a failed `build`, use "Re-run all jobs"**: "Re-run failed
 jobs" leaves `source` out, and `build` says so. After a failed `deploy` either
 works, within the day the bundle is kept.
 
@@ -277,7 +278,8 @@ like a binding or `var` is refused. Errors give counts of secrets, never names.
 
 With `folder` or `staging`, the `project_slug` must be written as
 `project_slug: <name>` in a workflow file on `main`; a request cannot name another
-project. The config must list `secrets.required`, and only
+project. A close request is checked only when another pull request takes the closed
+one's place. The config must list `secrets.required`, and only
 those names are taken from Infisical; the log says how many others there were. A
 service with a `project_slug` is never skipped as unchanged, since a secret can
 change without any commit.
