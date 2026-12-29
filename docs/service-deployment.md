@@ -68,15 +68,19 @@ whose config has `workflows` is deployed without it:
 3. The runner reads it back. Its Workflow bindings must equal those of the
    serving version (without any taken out of the config), it must have every
    secret, and nothing may have changed on the Worker meanwhile.
-4. `wrangler versions deploy <id>@100` puts it live, and sets `observability`
-   (off when the config leaves it out, as `wrangler deploy` does).
+4. `wrangler versions deploy <id>@100` puts it live, and only then sets
+   `observability` (off when the config leaves it out, as `wrangler deploy`
+   does).
 5. The runner switches off `workers.dev` and preview addresses if they were
    turned on, sets the schedules if they differ from `triggers.crons`, and
    verifies as for any Worker.
 
 A Workflow job already running finishes on the old code; one started later runs
-the new code. If anything fails before step 4 is done, the old version keeps
-serving.
+the new code. If anything fails before the new version goes live, the old version
+keeps serving. After that the new one serves, even if the rest fails: a failure
+in the second half of step 4 leaves the `observability` setting as it was, and
+one in step 4 or 5 can leave the schedules as they were. The run then says
+`Live but failed checks`; re-run it.
 
 Not run yet: whether the deploy token may upload and put live a version this way.
 The first real run shows it, and a refusal leaves the old version serving.
@@ -109,8 +113,8 @@ refused, and one that was removed goes unnoticed.
 - Going live has no `--strict` of its own. The upload's has: a dashboard change
   or a change through the API stops it. Wrangler compares a dashboard change
   with a config that names no Workflows, so it should refuse after any dashboard
-  edit, a secret's included, until an admin deploys by hand (read from
-  Wrangler's source, not run).
+  edit, a secret's included, until an admin deploys by hand (seen against a
+  stand-in for the API, not on Cloudflare).
 - `--strict` no longer notices a Workflow that another Worker has since taken
   over by name: that check is the Workflows API's.
 - A Workflow deleted in Cloudflare is not noticed while the binding is there.
@@ -382,6 +386,13 @@ was superseded; once uploads start they all finish. Each new version must have
 100% of traffic, keep every secret and match the schedules. On a failure the error
 says which Workers are live and which are not. Nothing is rolled back: fix the
 cause and re-run, or roll back by hand.
+
+### A version left behind
+
+A failed run of a [Worker with Workflows](#workers-with-workflows) can leave an
+uploaded version that serves nobody. It is then the latest version, and
+`wrangler secret put` is refused while the latest version is not the serving one.
+Re-run the deploy first, or use `wrangler versions secret put`.
 
 ### A secret the latest version lacks
 

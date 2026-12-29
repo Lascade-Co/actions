@@ -202,12 +202,16 @@ async function outcome(plan, deployment, tag, cloudflare, ran) {
 
 const serverError = error => /^API request failed \(5/.test(error.message);
 
+// What `fetch` throws when the connection fails, stalls or is cut off.
+const lostConnection = error => error.name === 'TimeoutError' || (error instanceof TypeError && ['fetch failed', 'terminated'].includes(error.message));
+
+// For a request that is harmless to repeat. A refusal ends at once.
 async function retrying(action, pause) {
   for (let attempt = 1; ; attempt++) {
     try {
       return await action();
     } catch (error) {
-      if (attempt === 6 || !serverError(error)) throw error;
+      if (attempt === 6 || !(serverError(error) || lostConnection(error))) throw error;
       await pause(2000);
     }
   }
@@ -381,14 +385,16 @@ async function checkBeforeLive(plan, wrangler, deployment, { id, tag, serving, s
 
 // What `wrangler deploy` sets beside the version, and `versions deploy` does not.
 // It would reach the Workflows API, so `wrangler triggers deploy` is not used.
-async function applyTriggers(plan, deployment, cloudflare) {
+// Each write sets the whole setting, so repeating one is harmless.
+async function applyTriggers(plan, deployment, cloudflare, pause) {
   const path = workerPath(plan, deployment.worker);
-  const address = await cloudflare(`${path}/subdomain`);
+  const ask = (url, options) => retrying(() => cloudflare(url, options), pause);
+  const address = await ask(`${path}/subdomain`);
   if (address.enabled || address.previews_enabled) {
-    await cloudflare(`${path}/subdomain`, { method: 'POST', headers: { 'Cloudflare-Workers-Script-Api-Date': '2025-08-01' }, body: JSON.stringify({ enabled: false, previews_enabled: false }) });
+    await ask(`${path}/subdomain`, { method: 'POST', headers: { 'Cloudflare-Workers-Script-Api-Date': '2025-08-01' }, body: JSON.stringify({ enabled: false, previews_enabled: false }) });
   }
-  if (deployment.crons !== null && !sameSchedules(await schedulesOf(plan, deployment, cloudflare), deployment.crons)) {
-    await cloudflare(`${path}/schedules`, { method: 'PUT', body: JSON.stringify(deployment.crons.map(cron => ({ cron }))) });
+  if (deployment.crons !== null && !sameSchedules(await retrying(() => schedulesOf(plan, deployment, cloudflare), pause), deployment.crons)) {
+    await ask(`${path}/schedules`, { method: 'PUT', body: JSON.stringify(deployment.crons.map(cron => ({ cron }))) });
   }
 }
 
@@ -483,7 +489,7 @@ export async function deploy(plan, wrangler, { bundleRoot, secretsFile, wrangler
           const id = uploadedVersion(output);
           await checkBeforeLive(plan, wrangler, deployment, { id, tag, serving: servingIds[index], secrets }, cloudflare, pause);
           wranglerRun(['versions', 'deploy', `${id}@100`, '-y', '--config', 'wrangler.json', '--message', uploadMessage(plan)]);
-          await applyTriggers(plan, deployment, cloudflare);
+          await applyTriggers(plan, deployment, cloudflare, pause);
         } else {
           wranglerRun(['deploy', ...upload]);
           ran = true;

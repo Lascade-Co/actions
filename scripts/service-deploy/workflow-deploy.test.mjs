@@ -26,7 +26,7 @@ const version = (id, { at = 1, bindings = [bound(), secret], message = `Lascade-
 // `previous` is wrangler.jsonc at the commit that is serving. `uploaded` changes
 // the new version's bindings; `fail` names the Wrangler command that fails.
 function world(t, { wrangler = config(), previous = config(), serving = [bound(), secret], message, schedules = [], subdomain = { enabled: false, previews_enabled: false },
-  migrationTag, uploaded, fail, secrets, meanwhile, fault, folder, lag = 0 } = {}) {
+  migrationTag, uploaded, fail, secrets, meanwhile, fault, writeFault, reports = 'v1', folder, lag = 0 } = {}) {
   const box = scratch(t);
   box.write(`app/${folder ? `${folder}/` : ''}wrangler.jsonc`, '{}');
   const deployPlan = plan({ ...payload(), ...(folder ? { folder } : {}) }, { pkg: pkg(), wrangler });
@@ -39,6 +39,7 @@ function world(t, { wrangler = config(), previous = config(), serving = [bound()
   const cloudflare = async (path, options) => {
     if (options?.method) {
       writes.push({ path, method: options.method, body: JSON.parse(options.body), live: state.active });
+      writeFault?.(path);
       if (path.endsWith('/schedules')) state.schedules = JSON.parse(options.body).map(item => item.cron);
       if (path.endsWith('/subdomain')) state.subdomain = JSON.parse(options.body);
       return {};
@@ -79,7 +80,7 @@ function world(t, { wrangler = config(), previous = config(), serving = [bound()
     state.versions = [version('v1', { at: 100, bindings: uploaded ? uploaded(next) : next, message: option('--message'), tag: option('--tag') }), ...state.versions];
     if (kind === 'deploy') state.active = 'v1';
     if (kind === 'versions upload') {
-      appendFileSync(options.env.WRANGLER_OUTPUT_FILE_PATH, `${JSON.stringify({ type: 'wrangler-session', version: 1 })}\n${JSON.stringify({ type: 'version-upload', version: 1, worker_name: worker, version_id: 'v1' })}\n`);
+      appendFileSync(options.env.WRANGLER_OUTPUT_FILE_PATH, `${JSON.stringify({ type: 'wrangler-session', version: 1 })}\n${JSON.stringify({ type: 'version-upload', version: 1, worker_name: worker, version_id: reports })}\n`);
       meanwhile?.(state);
     }
   };
@@ -302,6 +303,66 @@ test('a version not yet listed is waited for, within limits', async t => {
   await assert.rejects(never.run(), /is not listed/);
   assert.deepEqual(kinds(never), ['versions upload']);
   assert.equal(never.state.active, 'v0');
+});
+
+test('the serving version is what a Workflow is compared with, not the latest', async t => {
+  // As a failed run leaves it: a newer version that serves nobody.
+  const newer = bindings => version('later', { at: 50, bindings: [...bindings, secret] });
+  const fine = world(t);
+  fine.state.versions.unshift(newer([bound({ class_name: 'Other' })]));
+  await fine.run();
+  assert.equal(fine.state.active, 'v1');
+  const missing = world(t, { serving: [secret] });
+  missing.state.versions.unshift(newer([bound()]));
+  await assert.rejects(missing.run(), /does not bind the Workflow example-orders/);
+  assert.deepEqual(missing.calls, []);
+});
+
+test('only the version Wrangler reported is put live', async t => {
+  const made = world(t, { reports: 'v0' });
+  await assert.rejects(made.run(), /version v0 of example-service is not listed/);
+  assert.deepEqual(kinds(made), ['versions upload']);
+});
+
+test('preview addresses alone are switched off too', async t => {
+  const made = world(t, { subdomain: { enabled: false, previews_enabled: true } });
+  await made.run();
+  assert.deepEqual(made.writes.map(write => [write.method, last(write.path), write.body]),
+    [['POST', 'subdomain', { enabled: false, previews_enabled: false }]]);
+});
+
+// What Node and the API client throw: a server error, a lost connection, a refusal.
+const failures = {
+  server: () => new Error('API request failed (503) at x'),
+  lost: () => new TypeError('fetch failed'),
+  slow: () => new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+  cut: () => new TypeError('terminated'),
+};
+const once = (suffix, error) => {
+  let failed = false;
+  return (path, calls) => {
+    // Only after going live.
+    if (path.endsWith(suffix) && !failed && (!calls || calls.length === 2)) { failed = true; throw error(); }
+  };
+};
+
+test('a passing error after going live is tried again', async t => {
+  const wrangler = config({ triggers: { crons: ['1 * * * *'] } });
+  for (const [label, error] of Object.entries(failures)) {
+    for (const options of [{ fault: once('/subdomain', error) }, { fault: once('/schedules', error) }, { writeFault: once('/schedules', error) }, { writeFault: once('/subdomain', error) }]) {
+      const made = world(t, { wrangler, schedules: ['2 * * * *'], subdomain: { enabled: true, previews_enabled: false }, ...options });
+      assert.deepEqual(await made.run(), { state: 'deployed' }, label);
+      assert.deepEqual(made.state.schedules, ['1 * * * *'], label);
+      assert.equal(made.state.subdomain.enabled, false, label);
+    }
+  }
+});
+
+test('a refusal after going live is not tried again', async t => {
+  let tries = 0;
+  const made = world(t, { wrangler: config({ triggers: { crons: ['1 * * * *'] } }), writeFault: () => { tries++; throw new Error('API request failed (403) at x'); } });
+  await assert.rejects(made.run(), /Live but failed checks.*403/s);
+  assert.equal(tries, 1);
 });
 
 test('a Preview is given the previews block alone', () => {
