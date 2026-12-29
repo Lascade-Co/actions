@@ -59,6 +59,8 @@ function prGithub({ pull = openPull, baseWrangler = nativeSource().wrangler } = 
   const github = async path => {
     paths.push(path);
     if (path === '/repos/Lascade-Co/example-web/pulls/42') return pull;
+    // Main's head is the base commit in these tests; main-grants.test.mjs has them apart.
+    if (path === '/repos/Lascade-Co/example-web/commits/main') return { sha: baseSha };
     if (path === `/repos/Lascade-Co/example-web/contents/wrangler.jsonc?ref=${baseSha}`) return githubFile(baseWrangler);
     throw new Error(`Unexpected GitHub path: ${path}`);
   };
@@ -588,6 +590,7 @@ function sourceFiles(url, sha = baseSha, wrangler = nativeSource().wrangler) {
   const fixture = nativeSource();
   if (url.pathname.endsWith('/contents/package.json') && url.searchParams.get('ref') === sha) return githubFile(fixture.pkg);
   if (url.pathname.endsWith('/contents/wrangler.jsonc') && url.searchParams.get('ref') === sha) return githubFile(wrangler);
+  if (url.pathname === '/repos/Lascade-Co/example-web/commits/main') return { sha };
   if (url.pathname.endsWith(`/git/commits/${sha}`)) return { tree: { sha: 'c'.repeat(40) } };
   if (url.pathname.endsWith(`/git/trees/${'c'.repeat(40)}`)) return { tree: [], truncated: false };
   return undefined;
@@ -650,7 +653,7 @@ test('CLI cleanup is bound to the closed PR head and deletes from the base Worke
 
   // The head renamed the Worker: cleanup still targets the base branch's Worker.
   const renamed = await runCli('cleanup', cleanupEnv, async (url, options) => {
-    const head = sourceFiles(url, base.sha, { ...nativeSource().wrangler, name: 'renamed-web' });
+    const head = !url.pathname.endsWith('/commits/main') && sourceFiles(url, base.sha, { ...nativeSource().wrangler, name: 'renamed-web' });
     if (head) return head;
     return cleanupResponder()(url, options);
   });
@@ -742,13 +745,21 @@ test('CLI verify-source refuses a PR head that targets a different Worker than b
     assert.equal(accepted.exitCode, undefined, `${ref}: ${accepted.errors.join('\n')}`);
   }
 
-  // dev and main are unchanged: no PR or base lookup.
-  const dev = await runCli('verify-source', { PLAN_JSON: JSON.stringify(planFor({ ...base, branch: 'dev' })), GH_TOKEN: 't' }, async url => {
-    assert.equal(url.pathname, '/repos/Lascade-Co/example-web/commits/dev');
-    return { sha: base.sha };
+  // dev has no pull request or base; its bindings are held to main's.
+  const verifyBranch = (branch, wrangler) => runCli('verify-source', { PLAN_JSON: JSON.stringify(planFor({ ...base, branch })), GH_TOKEN: 't' }, async url => {
+    if (url.pathname === `/repos/Lascade-Co/example-web/commits/${branch}`) return { sha: base.sha };
+    const file = sourceFiles(url, baseSha, wrangler);
+    if (file && branch === 'dev') return file;
+    throw new Error(`Unexpected request ${url}`);
   });
+  const dev = await verifyBranch('dev', nativeSource().wrangler);
   assert.equal(dev.exitCode, undefined, dev.errors.join('\n'));
-  assert.equal(dev.requests.length, 1);
+  const beyond = await verifyBranch('dev', { ...nativeSource().wrangler, previews: {} });
+  assert.equal(beyond.exitCode, 1);
+  assert.match(beyond.errors.join('\n'), /IMAGES \(images\)/);
+  const main = await verifyBranch('main');
+  assert.equal(main.exitCode, undefined, main.errors.join('\n'));
+  assert.equal(main.requests.length, 1);
 });
 
 test('comment accepts the ci.lascade.com run link the runner sends, and rejects lookalikes', () => {

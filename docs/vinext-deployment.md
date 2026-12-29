@@ -53,6 +53,38 @@ A main-only project omits `staging` in `wrangler.jsonc` and triggers only on
   `project_slug` input is optional. It passes `CENTRAL_DISPATCH_TOKEN` as the
   reusable workflow secret.
 
+## What pull requests and `dev` may take
+
+A pull request's Preview, and `dev`, run code that is not on `main` with real staging
+values. So they get only what `main` already has, whatever branch a pull request
+targets:
+
+- `name` and `account_id` must be those in `wrangler.jsonc` on `main`. Closing a pull
+  request follows the same rule.
+- Every binding in the `previews` block must be in `previews` on `main`, field for
+  field. A `dev` without that block is held to `env.staging` on `main` instead.
+  Fewer bindings, another order, and settings that bind nothing (`cache`,
+  `observability`) are fine.
+- The `project_slug` must be written as `project_slug: <name>` in a workflow file on
+  `main`. This holds for production too.
+
+Otherwise the run fails before the build, a pull request's `vinext/preview` status is
+red and the sealed log says what to merge.
+
+- **A new or changed binding:** merge it on its own first. That pull request gets no
+  Preview and its `vinext/preview` is red; review and merge it all the same. Then
+  update the branch that uses it from `main`.
+- **A site's first `previews` block:** merge it in a pull request without
+  `pr_previews: true`, which then asks for no Preview. Add `pr_previews: true` in the
+  next one; that one gets its Preview.
+- **A new `project_slug`:** the same, merge the line first.
+- **A site moving here**, whose `main` has no deploy workflow yet: first merge
+  `wrangler.jsonc` and a `deploy.yml` with only the `pull_request` trigger. It
+  names the project and deploys nothing. The pull request that moves the site adds
+  `push`. Until then other pull requests ask for a Preview too, and fail.
+
+Whoever merges a new binding reviews what it reaches.
+
 ## VPC Services
 
 Existing private services can be declared with Wrangler `vpc_services` bindings.
@@ -95,6 +127,97 @@ older check would refuse them.
 
 The staging site must also accept the token, which is set where its access rules
 are kept. A login page in place of an API response means it doesn't.
+
+## Shared staging Preview
+
+`staging: true` gives a site one stable staging address,
+`staging.<production address>`, for links that must keep working, such as those
+in emails. It is the same input as for
+[services](service-deployment.md#shared-staging-preview): one Worker Preview named
+`staging` that shows one pull request at a time. It is off by default, and a site
+without it is deployed as before.
+
+```yaml
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, closed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: false
+permissions:
+  contents: read
+jobs:
+  deploy:
+    uses: Lascade-Co/actions/.github/workflows/vinext-deploy-trigger.yml@main
+    with:
+      staging: true
+      project_slug: your-infisical-project-slug
+    secrets:
+      central_dispatch_token: ${{ secrets.CENTRAL_DISPATCH_TOKEN }}
+```
+
+It turns `pr_previews` on too: a pull request gets its own `pr-<N>` as always,
+and the same bundle then goes to `staging`. The pull request comment names the
+staging address, or says why staging was not updated.
+
+**What it shows**
+
+| Event | `staging` shows |
+| --- | --- |
+| A pull request into `main` is opened or pushed to | that pull request; the newest run wins |
+| The shown one closes, becomes a draft or changes its base | the most recently updated other open pull request whose own Preview deployed, or else `main` |
+| `main` moves while an open pull request is shown | no change |
+| `main` moves and none is shown | the new `main` |
+
+A draft or a new base is noticed at the next close or push to `main`. Unlike a
+service's, the Preview is never deleted because nothing is open. `main` is built
+again for it with staging values and the `previews` bindings, never the production
+bundle, whose `NEXT_PUBLIC_*` values are production's.
+
+**What it costs.** One more upload per pull request run. One more build and run
+for each push to `main`, and for each pull request into `main` closed unmerged.
+That build also runs when it turns out that staging keeps what it shows.
+
+**Setup.** The site needs a `previews` block and no D1 `migrations_dir` in it, as
+for `pr_previews`. Before merging `staging: true`, turn Preview on for the custom domain
+(`previews_enabled`): in Cloudflare, Workers & Pages, the Worker, its **Domains**
+tab. Unlike for a service, `preview_urls` stays `true`.
+
+A site on the shared web base needs web base release 2 first. Its checks allow only
+known edits to `deploy.yml`, and `staging: true` is one of them from that release on.
+
+Previews on a custom domain differ from those on `workers.dev`:
+
+- They are public unless Cloudflare Access covers them, and Cloudflare adds no
+  `X-Robots-Tag: noindex` to them. Keep them behind the login.
+- `staging.www.example.com` is under `www.example.com`, so the browser sends it every
+  cookie that production sets with a `Domain` of that name or a parent. A cookie
+  staging sets with such a `Domain` reaches production too. Set session cookies
+  without `Domain`.
+
+`main` switches it on: until the workflow file there calls this trigger with
+`staging: true`, a pull request that adds the line gets only its own Preview.
+
+**When something fails.** A pull request's own Preview and its `vinext/preview`
+status stand even if the staging part fails; the comment says so and the run ends
+as failed. The other updates report `vinext/shared-staging` on the head of `main`,
+and on the pull request's commit if they chose one. If one fails, staging keeps
+what it showed, a closed pull request included: run the workflow by hand on
+`main`. It also fails when the chosen pull request is pushed to, closed, made a
+draft or given another base before the upload. A Preview named `staging` that does
+not say what it shows is left alone: delete it by hand. One that holds a secret
+Infisical no longer has is deleted and made again in the same run.
+
+Production cannot change here: these runs only call
+`wrangler preview --name staging`, and fail if the active production deployment
+differs afterwards.
+
+**Turning it off.** Remove the input, delete the Preview (`wrangler preview delete
+--name staging --worker-name <worker>`), then turn Preview off for the domain.
 
 ## Workers Cache and rate limits
 
@@ -279,8 +402,9 @@ Services use the same workflow with the Vinext build and crawl off; see
 [service-deployment.md](service-deployment.md#pull-request-checks).
 
 The `folder` and `trailer` inputs default to `web-base` and `Web-Base-Version`;
-a repo on another base passes its own. The run has one job with a 15-minute
-limit. A newer run for the same pull request cancels the older one. A repo, here
+a repo on another base passes its own. The checks are one job with a 15-minute
+limit, plus a short `helper` job that is skipped unless the site names a helper
+(below). A newer run for the same pull request cancels the older one. A repo, here
 `example-app`, calls it from its own `.github/workflows/checks.yml`:
 
 ```yaml
@@ -297,10 +421,85 @@ jobs:
 It does not:
 
 - deploy or create a Preview;
-- receive secrets or read Infisical, so the scripts must work without them;
-- fetch submodules, so the scripts must not need their content;
+- give the site's scripts secrets or read Infisical, so they must work without
+  real values;
+- fetch submodules, except the one helper described next;
 - seal its output. Logs stay in the calling repo, so only private repos should
   call it.
+
+### A helper submodule and placeholder settings
+
+A site that keeps one private Lascade-Co helper repo as a submodule, here
+`example-helper`, names it and passes a key that can read it. If its scripts
+stop without some settings, it lists harmless stand-ins. A build often passes without
+them, but `NEXT_PUBLIC_*` values are fixed at build time and the crawled site needs them:
+
+```yaml
+jobs:
+  checks:
+    uses: Lascade-Co/actions/.github/workflows/web-checks.yml@main
+    with:
+      helper: example-helper
+      build_env: |
+        NEXT_PUBLIC_APP_NAME=Example
+        NEXT_PUBLIC_API_URL=https://api.example.com
+    secrets:
+      helper_key: ${{ secrets.HELPER_DEPLOY_KEY }}
+```
+
+The site needs web base release 2 or later: release 1 allows no inputs in a site's
+`checks.yml`.
+
+Each site has a key of its own, also when two sites use the same helper. An admin
+makes an SSH key pair, adds the public half to the helper repo as a deploy key
+**without** write access, and stores the private half as `HELPER_DEPLOY_KEY` in that
+one site. The two halves are made together and deleted together. A deploy key opens
+one repo only. Never use a token that reads more or can write, such as
+`CENTRAL_DISPATCH_TOKEN` or the CI App's key.
+
+A deploy key belongs to the login of the admin who made it. If that login's access is
+revoked, all the keys it made disappear and the checks of those sites fail until an
+admin makes new ones.
+
+The `helper` job fetches the helper before the site's code runs anywhere:
+
+- it stops unless the calling repo is private;
+- it reads `.gitmodules` and the pinned commit from the commit being checked, with
+  `scripts/shared-base/helper.mjs`;
+- it refuses any repo but the named one, a second submodule, an odd path, a path
+  that is not a pinned submodule, and a helper with submodules of its own;
+- it runs no code from the site or the helper, and hands the files, without git
+  data, to the `checks` job as an artifact kept for one day. After that, re-run all
+  jobs, not only the failed ones.
+
+The `checks` job never receives the key. If the helper cannot be fetched, the checks
+fail.
+
+Using `helper` opens the helper repo to the site's people:
+
+- everyone who can read the site can download the helper's source, from the artifact,
+  for a day after each run;
+- everyone who can write to the site can take the key, because a branch can change
+  `checks.yml`. With it they can read the whole helper repo, history included, until
+  the key is deleted. That is why the key must open nothing but the helper;
+- a pull request can pin any commit of the helper, also one that was never merged
+  there. Look at a changed pin in review.
+
+Pull requests from forks get no secrets, and Dependabot's get only
+Dependabot secrets: without the key there, their checks fail.
+
+`build_env` takes one `NAME=value` per line; blank lines and `#` comments are
+skipped. They are set in the environment of `check:deploy`, `build:vinext` and
+`check:site`. A Worker that `check:site` serves does not get them as runtime values.
+Names the deploy runner reserves, such as `PATH` or `NODE_*`, are refused.
+**Never put a real value there**: the values are in the repo and in the logs, and
+the workflow cannot tell a real one from a stand-in. Use `example.com` addresses.
+A site whose pages need a real database or secret cannot be crawled this way: set
+`crawl: false`.
+
+List each `NEXT_PUBLIC_` placeholder in `requiredEnv.build` of the site's
+`site.config.ts` too. The checks pass on the stand-in, so only that list stops a
+deploy whose real value is missing.
 
 ## Shared base releases
 

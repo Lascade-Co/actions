@@ -1,5 +1,5 @@
 name: Vinext Deploy
-run-name: "${{ github.event.client_payload.repo }} · ${{ github.event.client_payload.pr_number && format('pr #{0}{1}', github.event.client_payload.pr_number, github.event.client_payload.pr_action == 'closed' && ' cleanup' || '') || github.event.client_payload.branch == 'main' && 'production' || github.event.client_payload.branch == 'dev' && 'staging' || 'invalid branch' }} · Vinext"
+run-name: "${{ github.event.client_payload.repo }} · ${{ github.event.client_payload.pr_number && format('pr #{0}{1}', github.event.client_payload.pr_number, github.event.client_payload.pr_action == 'closed' && ' cleanup' || '') || github.event.client_payload.staging && 'shared staging' || github.event.client_payload.branch == 'main' && 'production' || github.event.client_payload.branch == 'dev' && 'staging' || 'invalid branch' }} · Vinext"
 
 on:
   repository_dispatch:
@@ -16,6 +16,10 @@ defaults:
 # - no pr_number: the dev/main deploy (prepare -> build -> deploy), unchanged.
 # - pr_number, pr_action != closed: a PR Preview through the same jobs. The plan
 #   target is `pr`, which deploys only `wrangler preview --name pr-<N>`.
+#   With `staging`, the same bundle also goes to the shared Preview `staging`.
+# - `staging` without pr_number: brings `staging` up to date when it shows no open
+#   pull request, with the next one or else main, built with staging values. The
+#   plan target is `shared`; only `wrangler preview --name staging` is deployed.
 # - pr_number, pr_action == closed: cleanup-source -> cleanup only (no build).
 # All jobs use the `production` environment: it is where this repository keeps the
 # central deployment secrets (seal policy), not a statement about the target.
@@ -27,6 +31,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       worker_key: ${{ steps.prepare.outputs.worker_key }}
+      # `staging` without a pull request only: what to show, for the later jobs.
+      staging_choice: ${{ steps.choose.outputs.choice }}
     steps:
       - name: Seal job output
         shell: bash
@@ -47,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -71,12 +77,22 @@ jobs:
           permission-contents: read
           permission-statuses: write
           # PRs only: read the PR head (isCurrent) and report a failure comment.
-          permission-pull-requests: ${{ github.event.client_payload.pr_number && 'write' || '' }}
+          # Shared staging only reads which pull requests are open.
+          permission-pull-requests: ${{ github.event.client_payload.pr_number && 'write' || github.event.client_payload.staging && 'read' || '' }}
+
+      - name: Choose what the shared staging Preview shows
+        id: choose
+        if: ${{ github.event.client_payload.staging && !github.event.client_payload.pr_number }}
+        env:
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          GH_TOKEN: ${{ steps.status-token.outputs.token }}
+        run: node control/scripts/vinext/cli.mjs choose-staging
 
       - name: Resolve source Worker and Infisical deployment settings
         id: prepare
         env:
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          STAGING_CHOICE: ${{ steps.choose.outputs.choice }}
           GH_TOKEN: ${{ steps.status-token.outputs.token }}
           INFISICAL_CLIENT_ID: ${{ secrets.INFISICAL_CLIENT_ID }}
           INFISICAL_CLIENT_SECRET: ${{ secrets.INFISICAL_CLIENT_SECRET }}
@@ -93,6 +109,7 @@ jobs:
       - name: Mark source commit deployment pending
         env:
           PLAN_JSON: ${{ steps.prepare.outputs.plan }}
+          STAGING_CHOICE: ${{ steps.choose.outputs.choice }}
           GH_TOKEN: ${{ steps.status-token.outputs.token }}
           STATUS_STATE: pending
           STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
@@ -116,6 +133,17 @@ jobs:
         run: |
           node control/scripts/vinext/cli.mjs status
           node control/scripts/vinext/cli.mjs comment
+
+      - name: Report a shared staging preparation failure
+        if: ${{ failure() && github.event.client_payload.staging && !github.event.client_payload.pr_number && steps.status-token.outcome == 'success' }}
+        env:
+          PLAN_JSON: ${{ steps.prepare.outputs.plan }}
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          STAGING_CHOICE: ${{ steps.choose.outputs.choice }}
+          GH_TOKEN: ${{ steps.status-token.outputs.token }}
+          STATUS_STATE: failure
+          STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
+        run: node control/scripts/vinext/cli.mjs status
 
       - name: Upload sealed log
         if: always()
@@ -153,7 +181,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -180,6 +208,7 @@ jobs:
         id: prepare
         env:
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          STAGING_CHOICE: ${{ needs.prepare.outputs.staging_choice }}
           GH_TOKEN: ${{ steps.config-token.outputs.token }}
           INFISICAL_CLIENT_ID: ${{ secrets.INFISICAL_CLIENT_ID }}
           INFISICAL_CLIENT_SECRET: ${{ secrets.INFISICAL_CLIENT_SECRET }}
@@ -202,7 +231,7 @@ jobs:
           repositories: ${{ steps.prepare.outputs.repositories }}
           permission-contents: read
           # PRs only: the build re-checks the PR head (isCurrent) with this token.
-          permission-pull-requests: ${{ github.event.client_payload.pr_number && 'read' || '' }}
+          permission-pull-requests: ${{ (github.event.client_payload.pr_number || github.event.client_payload.staging) && 'read' || '' }}
 
       - name: Checkout requested source and recorded submodule revisions
         uses: actions/checkout@v7
@@ -311,7 +340,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -335,12 +364,13 @@ jobs:
           permission-contents: read
           permission-statuses: write
           # PRs only: read the PR head (isCurrent) and edit the PR comment.
-          permission-pull-requests: ${{ github.event.client_payload.pr_number && 'write' || '' }}
+          permission-pull-requests: ${{ github.event.client_payload.pr_number && 'write' || github.event.client_payload.staging && 'read' || '' }}
 
       - name: Resolve source Worker and Infisical deployment settings
         id: prepare
         env:
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          STAGING_CHOICE: ${{ needs.prepare.outputs.staging_choice }}
           GH_TOKEN: ${{ steps.source-token.outputs.token }}
           INFISICAL_CLIENT_ID: ${{ secrets.INFISICAL_CLIENT_ID }}
           INFISICAL_CLIENT_SECRET: ${{ secrets.INFISICAL_CLIENT_SECRET }}
@@ -379,7 +409,7 @@ jobs:
 
       # dev/main only. cli.mjs refuses any plan target outside DEPLOY_TARGETS.
       - name: Deploy the preview or production version and verify it
-        if: ${{ needs.build.result == 'success' && steps.prepare.outcome == 'success' && fromJSON(steps.prepare.outputs.plan).target != 'pr' }}
+        if: ${{ needs.build.result == 'success' && steps.prepare.outcome == 'success' && !contains(fromJSON('["pr","shared"]'), fromJSON(steps.prepare.outputs.plan).target) }}
         id: deploy
         env:
           PLAN_JSON: ${{ steps.prepare.outputs.plan }}
@@ -393,13 +423,16 @@ jobs:
           GH_TOKEN: ${{ steps.source-token.outputs.token }}
         run: node control/scripts/vinext/cli.mjs deploy
 
-      # PRs only: `wrangler preview --name pr-<N>`; production must stay unchanged.
+      # PRs: `wrangler preview --name pr-<N>`, then `--name staging` if switched on.
+      # Shared staging: only the latter. Production must stay unchanged.
       - name: Deploy the PR Preview and verify production is unchanged
-        if: ${{ needs.build.result == 'success' && steps.prepare.outcome == 'success' && fromJSON(steps.prepare.outputs.plan).target == 'pr' }}
+        if: ${{ needs.build.result == 'success' && steps.prepare.outcome == 'success' && contains(fromJSON('["pr","shared"]'), fromJSON(steps.prepare.outputs.plan).target) }}
         id: deploy_pr
         env:
           PLAN_JSON: ${{ steps.prepare.outputs.plan }}
-          DEPLOY_TARGETS: pr
+          DEPLOY_TARGETS: pr,shared
+          # Orders pull requests on shared staging: the newest run wins.
+          RUN_ID: ${{ github.run_id }}
           BUNDLE_ROOT: ${{ github.workspace }}/bundle
           INFISICAL_ENV_FILE: ${{ github.workspace }}/vinext-runtime.json
           WRANGLER_BIN: ${{ runner.temp }}/vinext-tools/node_modules/wrangler/bin/wrangler.js
@@ -414,10 +447,12 @@ jobs:
         env:
           PLAN_JSON: ${{ steps.prepare.outputs.plan }}
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          STAGING_CHOICE: ${{ needs.prepare.outputs.staging_choice }}
           GH_TOKEN: ${{ steps.source-token.outputs.token }}
           STATUS_STATE: ${{ needs.build.result == 'success' && (steps.deploy.outcome == 'success' || steps.deploy_pr.outcome == 'success') && 'success' || 'failure' }}
           STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
           DEPLOY_STATE: ${{ steps.deploy.outputs.state || steps.deploy_pr.outputs.state }}
+          STAGING_URL: ${{ steps.deploy_pr.outputs.staging_url }}
         run: node control/scripts/vinext/cli.mjs status
 
       - name: Report the PR Preview in its pull request comment
@@ -429,9 +464,19 @@ jobs:
           STATUS_STATE: ${{ needs.build.result == 'success' && steps.deploy_pr.outcome == 'success' && 'success' || 'failure' }}
           DEPLOY_STATE: ${{ steps.deploy_pr.outputs.state }}
           PREVIEW_URL: ${{ steps.deploy_pr.outputs.preview_url }}
+          STAGING_STATE: ${{ steps.deploy_pr.outputs.staging_state }}
+          STAGING_URL: ${{ steps.deploy_pr.outputs.staging_url }}
+          STAGING_SHOWN: ${{ steps.deploy_pr.outputs.staging_shown }}
           RUN_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
           APP_SLUG: ${{ steps.source-token.outputs.app-slug }}
         run: node control/scripts/vinext/cli.mjs comment
+
+      # The pull request's own Preview is up and its status says so.
+      - name: Fail the run if the shared staging Preview was not updated
+        if: ${{ steps.deploy_pr.outputs.staging_state == 'failed' }}
+        run: |
+          echo "The shared staging Preview was not updated; the deploy step says why." >&2
+          exit 1
 
       - name: Remove temporary runtime secrets and deployment bundle
         if: ${{ always() }}
@@ -481,7 +526,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -553,7 +598,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"

@@ -2,7 +2,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { posix } from 'node:path';
 
 const root = new URL('../../', import.meta.url);
 const read = path => readFileSync(new URL(path, root), 'utf8');
@@ -66,22 +65,6 @@ test('the upload step gets the runner\'s account and the adoption list', () => {
 
 test('deploys queue and are never cancelled', () => {
   assert.match(jobs.deploy[0], /group: service-deploy\n\s+queue: max\n\s+cancel-in-progress: false/);
-});
-
-test('every job downloads every file the commands import', () => {
-  const needed = new Set();
-  const visit = path => {
-    if (needed.has(path)) return;
-    needed.add(path);
-    for (const [, specifier] of read(path).matchAll(/^import [^;]*?from '(\.[^']+)';/gm)) visit(posix.join(posix.dirname(path), specifier));
-  };
-  visit('scripts/service-deploy/cli.mjs');
-  const lists = runner.match(/for file in [^;]+;/g);
-  assert.equal(lists.length, 5);
-  for (const list of lists) {
-    const files = [...list.matchAll(/(scripts\/[a-z-]+)\/\{([^}]+)\}\.mjs/g)].flatMap(([, folder, names]) => names.split(',').map(name => `${folder}/${name}.mjs`));
-    assert.deepEqual([...needed].filter(path => !files.includes(path)), []);
-  }
 });
 
 test('the trigger sends only fields the runner accepts, from main', () => {

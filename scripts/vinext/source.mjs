@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
 import { assert, validateStaticWorkerSource, behaviorKeys, bindingKeys, dispatchRoute, dispatchTarget, nonemptyValues, sameBehaviorValue, sourceEnvironment, validateDispatch, validateRateLimits, validateWorkerBehavior } from './config.mjs';
+import { workflowOnMain } from './shared-preview.mjs';
 
 const noPlainVars = source => source.vars === undefined || (source.vars && typeof source.vars === 'object' && !Array.isArray(source.vars) && Object.keys(source.vars).length === 0);
 const behavior = source => Object.fromEntries(behaviorKeys.filter(key => source[key] !== undefined).map(key => [key, source[key]]));
@@ -96,7 +98,7 @@ export function projectFromSource(payload, { pkg, wrangler, submodule_repos }, v
   const nativePreview = wrangler.previews !== undefined;
   const target = dispatchTarget(payload);
   // The previews block is each repository's runner-side opt-in to PR Previews.
-  assert(target !== 'pr' || nativePreview, 'PR Previews require a native previews block in the source Wrangler configuration');
+  assert(!['pr', 'shared'].includes(target) || nativePreview, 'PR Previews require a native previews block in the source Wrangler configuration');
   const productionBehavior = behavior(wrangler);
   validateRateLimits(wrangler.ratelimits);
   validateWorkerBehavior(productionBehavior);
@@ -144,7 +146,7 @@ export function projectFromSource(payload, { pkg, wrangler, submodule_repos }, v
     working_directory: '.', bundle_directory: 'dist', generated_config: 'dist/server/wrangler.json',
     build_script: 'build:vinext', check_scripts: ['check:deploy'], submodule_repos,
     build_variables: build, runtime_secrets: runtime,
-    preview_mode: nativePreview ? 'native' : 'alias', preview_name: nativePreview ? target === 'pr' ? `pr-${payload.pr_number}` : 'stg' : undefined,
+    preview_mode: nativePreview ? 'native' : 'alias', preview_name: nativePreview ? target === 'pr' ? `pr-${payload.pr_number}` : target === 'shared' ? 'staging' : 'stg' : undefined,
     preview_config: nativePreview ? wrangler.previews : undefined,
     environments,
     ...(static_worker ? { static_worker } : {}),
@@ -185,18 +187,76 @@ async function pullWithBase(repo, pr_number, github) {
 // A PR Preview may only publish onto the Worker and account its base branch
 // deploys to; a PR cannot redirect its upload by editing wrangler.jsonc.
 export async function assertBaseWorker(plan, github) {
-  assert(plan?.target === 'pr' && Number.isInteger(plan.pr_number), 'Base Worker check is only for PR Previews');
-  const pull = await pullWithBase(plan.repo, plan.pr_number, github);
+  const number = plan?.target === 'shared' ? plan.shown_pr : plan?.pr_number;
+  assert(['pr', 'shared'].includes(plan?.target) && Number.isInteger(number), 'Base Worker check is only for PR Previews');
+  const pull = await pullWithBase(plan.repo, number, github);
   let wrangler;
   try { wrangler = JSON.parse(await fileAtCommit({ repo: plan.repo, sha: pull.base.sha }, github, 'wrangler.jsonc')); }
   catch (error) { throw error instanceof SyntaxError ? new Error('Base branch wrangler.jsonc is not valid JSON') : error; }
   assert(wrangler?.name === plan.project.worker_name && wrangler.account_id === plan.project.account_id, 'A PR Preview must use the Worker and account its base branch deploys to');
+  await assertGrantedByMain(plan, github);
+}
+
+export const mainHead = async (repo, github) => (await github(`/repos/${repo}/commits/main`)).sha;
+
+// The bindings of a `previews` block that main's block does not have exactly as
+// written, as `name (kind)`. A shape this does not know is never granted.
+export function previewBindingsBeyond(previews, main) {
+  const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const entriesOf = (settings, key) => {
+    const value = settings?.[key];
+    if (value === undefined) return [];
+    if (Array.isArray(value)) return value;
+    // durable_objects and queues hold their lists one level down.
+    if (['durable_objects', 'queues'].includes(key) && isObject(value)) return Object.values(value).flatMap(list => list);
+    return [value];
+  };
+  return bindingKeys.flatMap(key => {
+    const granted = entriesOf(main, key);
+    return entriesOf(previews, key).filter(entry => !granted.some(found => isDeepStrictEqual(found, entry)))
+      .map(entry => `${entry?.binding ?? entry?.name ?? 'one without a name'} (${key})`);
+  });
+}
+
+// wrangler.jsonc at main's head, or undefined when main has none. The plan's Worker
+// and account must be the ones it names.
+async function wranglerOnMain({ repo, project }, github) {
+  const sha = await mainHead(repo, github);
+  let main;
+  try { main = JSON.parse(await fileAtCommit({ repo, sha }, github, 'wrangler.jsonc')); }
+  catch (error) {
+    if (error instanceof SyntaxError) throw new Error('wrangler.jsonc on main is not valid JSON');
+    if (/^API request failed \(404\)/.test(error.message)) return undefined;
+    throw error;
+  }
+  assert(main?.name === project.worker_name && main.account_id === project.account_id, 'The Worker and account must be the Worker name and account_id in wrangler.jsonc on main. To change them, merge that to main first');
+  return main;
+}
+
+// Pull requests and dev deploy to the Worker that main names, with bindings that
+// main has: a Preview is held to `previews` there, dev's legacy upload, which has
+// no such block, to `env.staging`.
+export async function assertGrantedByMain(plan, github) {
+  const main = await wranglerOnMain(plan, github);
+  const native = plan.project.preview_mode === 'native';
+  const granted = native ? main?.previews : main?.env?.staging;
+  const beyond = previewBindingsBeyond(native ? plan.project.preview_config : plan.project.environments.staging.bindings, granted);
+  assert(beyond.length === 0 || !native || granted, `No Preview: main has no previews block yet. Merge the block to main first, in a pull request without pr_previews: true; pull requests get Previews from then on`);
+  assert(beyond.length === 0, `No Preview: preview binding(s) not in ${native ? 'previews' : 'env.staging'} on main as written here: ${beyond.join(', ')}. Merge that change to main on its own first, then update this branch from main. If main has changed them since, updating the branch is enough`);
+}
+
+// The project slug says whose secrets are read, so it must be one that a workflow
+// on main itself names, not only one that the request names.
+export async function assertProjectSlugOnMain(repo, sha, slug, github) {
+  const line = new RegExp(`^\\s*project_slug:\\s*(['"]?)${slug}\\1\\s*(#.*)?$`, 'm');
+  if (await workflowOnMain(repo, sha, [line], github)) return;
+  throw new Error(`project_slug: ${slug} is not written in any workflow file on main, so it is not used. Add that line to the caller's workflow and merge it, without the workflow's push trigger if main must not deploy yet`);
 }
 
 // A closed-PR cleanup. A reopened PR is a quiet no-op before anything else is
 // read or checked: its reopen dispatch owns the Preview. Otherwise the dispatch
 // must be the closed PR's own last head from this repository, the base must be
-// main or dev, and the Worker comes from the base commit.
+// main or dev, and the Worker comes from the base commit and must be main's.
 export async function resolveCleanup(payload, github) {
   const { pr_number } = validateDispatch(payload);
   assert(dispatchRoute(payload) === 'cleanup', 'Preview cleanup runs only for closed pull requests');
@@ -205,5 +265,7 @@ export async function resolveCleanup(payload, github) {
   assertTrustedBase(pull, payload.repo);
   assert(pull.head?.sha === payload.sha && pull.head?.repo?.full_name === payload.repo, 'Cleanup dispatch is not the closed pull request head');
   const source = await fetchSourceFiles({ ...payload, sha: pull.base.sha }, github);
-  return { reopened: false, plan: cleanupPlan(payload, source) };
+  const plan = cleanupPlan(payload, source);
+  await wranglerOnMain(plan, github);
+  return { reopened: false, plan };
 }
