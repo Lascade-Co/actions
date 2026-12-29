@@ -334,6 +334,10 @@ one site. The two halves are made together and deleted together. A deploy key op
 one repo only. Never use a token that reads more or can write, such as
 `CENTRAL_DISPATCH_TOKEN` or the CI App's key.
 
+A deploy key belongs to the login of the admin who made it. If that login's access is
+revoked, all the keys it made disappear and the checks of those sites fail until an
+admin makes new ones.
+
 The `helper` job fetches the helper before the site's code runs anywhere:
 
 - it stops unless the calling repo is private;
