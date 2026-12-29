@@ -240,16 +240,18 @@ test('a closed pull request with no successor goes straight to the deploy job', 
 });
 
 // Runs the trigger's own script, as the runner will receive it.
-function payloadFor(values) {
+function payloadFor(t, values) {
   const script = trigger.split('id: request\n')[1].split('        run: |\n')[1].split('\n      - ')[0].replace(/^ {10}/gm, '');
-  const box = { GITHUB_OUTPUT: '/dev/stdout', REPO: repo, SHA: sha, RUN_URL: `https://github.com/${repo}/actions/runs/1`, PROJECT_SLUG: '', FOLDER: '', WATCH: '', PR: '', PR_ACTION: '', PATH: process.env.PATH };
-  return JSON.parse(execFileSync('bash', ['-c', script], { env: { ...box, ...values }, encoding: 'utf8' }).replace(/^payload=/, ''));
+  const output = scratch(t).path('output');
+  const box = { GITHUB_OUTPUT: output, REPO: repo, SHA: sha, RUN_URL: `https://github.com/${repo}/actions/runs/1`, PROJECT_SLUG: '', FOLDER: '', WATCH: '', PR: '', PR_ACTION: '', PATH: process.env.PATH };
+  execFileSync('bash', ['-c', script], { env: { ...box, ...values } });
+  return JSON.parse(readFileSync(output, 'utf8').replace(/^payload=/, ''));
 }
 
-test('the staging request names a pull request only when there is one', { skip: !existsSync('/usr/bin/jq') && !existsSync('/opt/homebrew/bin/jq') }, () => {
+test('the staging request names a pull request only when there is one', { skip: !existsSync('/usr/bin/jq') && !existsSync('/opt/homebrew/bin/jq') }, t => {
   const base = { repo, sha, source_run_url: `https://github.com/${repo}/actions/runs/1`, staging: true };
-  assert.deepEqual(payloadFor({}), base);
-  assert.deepEqual(payloadFor({ PR: '12', PR_ACTION: 'closed', FOLDER: 'deploy/x', WATCH: 'api\nweb', PROJECT_SLUG: 'example-slug' }),
+  assert.deepEqual(payloadFor(t, {}), base);
+  assert.deepEqual(payloadFor(t, { PR: '12', PR_ACTION: 'closed', FOLDER: 'deploy/x', WATCH: 'api\nweb', PROJECT_SLUG: 'example-slug' }),
     { ...base, project_slug: 'example-slug', folder: 'deploy/x', watch: 'api\nweb', pr_number: 12, pr_action: 'closed' });
 });
 
