@@ -29,10 +29,11 @@ permissions:
 
 jobs:
   dispatch:
-    # A folder may also follow a commit status, such as another deploy's success.
+    # A folder may also follow a commit status, such as another deploy's success,
+    # but never this runner's own: that would ask again after every run.
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
-      (inputs.folder && github.event_name == 'status' && github.event.state == 'success')) &&
+      (inputs.folder && github.event_name == 'status' && github.event.state == 'success' && !startsWith(github.event.context, 'service-deploy/'))) &&
       github.ref == 'refs/heads/main' && !github.event.deleted
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -54,9 +54,10 @@ function world(t, {
   };
   const github = async path => {
     asked.push(path);
-    if (path.endsWith('/commits/heads/main')) return { sha: head };
-    if (path.includes('/statuses/')) { if (statuses instanceof Error) throw statuses; return statuses; }
-    if (path.includes('/compare/')) { if (compare instanceof Error) throw compare; return compare; }
+    const repo = '/repos/Lascade-Co/example-service';
+    if (path === `${repo}/commits/heads/main`) return { sha: head };
+    if (path === `${repo}/commits/${live}/statuses?per_page=100`) { if (statuses instanceof Error) throw statuses; return statuses; }
+    if (path === `${repo}/compare/${live}...${sha}`) { if (compare instanceof Error) throw compare; return compare; }
     throw new Error(`Unexpected ${path}`);
   };
   const execute = (command, args, options) => {
@@ -123,6 +124,25 @@ test('any doubt deploys', async t => {
     'a hand upload on top': { versions: [version('v2', 2, { message: null }), version('v1', 1)] },
     'a dashboard change on top': { versions: [version('v2', 2, { message: null, trigger: 'deployment' }), version('v1', 1)] },
   })) await deployed(t, options, label);
+});
+
+test('a folder that is deployed says why it was not skipped', async t => {
+  const cases = {
+    'no serving commit': { versions: [version('v1', 1, { message: null })], adopt: 'Lascade-Co/example-service:example-helper' },
+    'schedules differ': { schedules: [] },
+    'status of cccccccccccc is failure': { statuses: [{ context, state: 'failure' }] },
+    'status of cccccccccccc is missing': { statuses: [] },
+    'comparison is diverged': { compare: { status: 'diverged', files: [] } },
+    'comparison is cut off': { compare: { status: 'ahead' } },
+    'changed: shared/auth.js': { compare: changed('app/x.ts', 'shared/auth.js') },
+    'API request failed (502) at /compare': { compare: new Error('API request failed (502) at /compare') },
+  };
+  for (const [why, options] of Object.entries(cases)) {
+    const lines = [];
+    t.mock.method(console, 'log', line => lines.push(line));
+    await deployed(t, options, why);
+    assert.ok(lines.includes(`example-helper: deploying, ${why}`), `${why}: ${lines.join(' | ')}`);
+  }
 });
 
 test('the live commit is found past secret changes, from the serving version down', async t => {
@@ -231,6 +251,12 @@ test('a folder request can follow a successful commit status, at that commit', (
   assert.match(trigger, /inputs\.folder && github\.event_name == 'status' && github\.event\.state == 'success'/);
   assert.match(trigger, /"sha": \$\{\{ toJSON\(github\.event_name == 'status' && github\.event\.sha \|\| github\.sha\) \}\},/);
   assert.match(trigger, /inputs\.folder && inputs\.project_slug/);
+});
+
+test('the runner\'s own status never asks for another deploy', () => {
+  const trigger = read('.github/workflows/service-deploy-trigger.yml');
+  const condition = trigger.split('\n    if: >-\n')[1].split('\n    runs-on')[0];
+  assert.match(condition, /github\.event\.state == 'success' && !startsWith\(github\.event\.context, 'service-deploy\/'\)\)/);
 });
 
 test('the runner passes the skip on, and only a folder run may read statuses', () => {

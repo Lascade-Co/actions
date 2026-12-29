@@ -247,23 +247,27 @@ async function servingCommit(plan, deployment, cloudflare) {
   return undefined;
 }
 
-// The serving commit when a folder's Worker needs no deploy. Every doubt, a
-// failed request included, answers undefined, which deploys.
-async function unchangedSince(plan, deployment, watched, cloudflare, github) {
+// Whether a folder's Worker needs a deploy: `since` is the serving commit when it
+// does not, else `why` says what was in the way. Every doubt, a failed request
+// included, deploys.
+async function compareWithLive(plan, deployment, watched, cloudflare, github) {
   try {
     const commit = await servingCommit(plan, deployment, cloudflare);
-    if (!commit) return undefined;
-    if (deployment.crons !== null && !isDeepStrictEqual((await schedulesOf(plan, deployment, cloudflare)).sort(), [...deployment.crons].sort())) return undefined;
+    if (!commit) return { why: 'no serving commit' };
+    if (deployment.crons !== null && !isDeepStrictEqual((await schedulesOf(plan, deployment, cloudflare)).sort(), [...deployment.crons].sort())) return { why: 'schedules differ' };
     // An upload that went live can still have failed afterwards.
-    const statuses = await github(`/repos/${plan.repo}/statuses/${commit}?per_page=100`);
-    if (statuses.find(status => status.context === `service-deploy/production/${plan.folder}`)?.state !== 'success') return undefined;
+    const statuses = await github(`/repos/${plan.repo}/commits/${commit}/statuses?per_page=100`);
+    const state = statuses.find(status => status.context === `service-deploy/production/${plan.folder}`)?.state;
+    if (state !== 'success') return { why: `status of ${commit.slice(0, 12)} is ${state ?? 'missing'}` };
     const { status, files } = await github(`/repos/${plan.repo}/compare/${commit}...${plan.sha}`);
     // Anything but a straight line forward would hide changes.
-    if (!['ahead', 'identical'].includes(status) || !Array.isArray(files) || files.length >= comparisonLimit) return undefined;
+    if (!['ahead', 'identical'].includes(status)) return { why: `comparison is ${status}` };
+    if (!Array.isArray(files) || files.length >= comparisonLimit) return { why: 'comparison is cut off' };
     const matters = name => typeof name === 'string' && watched.some(path => name === path || name.startsWith(`${path}/`));
-    return files.some(file => matters(file.filename) || matters(file.previous_filename)) ? undefined : commit;
-  } catch {
-    return undefined;
+    const changed = files.flatMap(file => [file.filename, file.previous_filename]).find(matters);
+    return changed === undefined ? { since: commit } : { why: `changed: ${changed}` };
+  } catch (error) {
+    return { why: error.message };
   }
 }
 
@@ -277,9 +281,13 @@ export async function deploy(plan, wrangler, { bundleRoot, secretsFile, wrangler
   if (plan.folder) {
     if (await superseded()) return { state: 'superseded' };
     const watched = [plan.folder, ...plan.watch, ...rootBuildFiles, ...bundled];
-    const commits = [];
-    for (const deployment of plan.deployments) commits.push(await unchangedSince(plan, deployment, watched, cloudflare, github));
-    if (commits.every(Boolean)) return { state: 'unchanged', since: commits[0] };
+    const results = [];
+    for (const deployment of plan.deployments) {
+      const result = await compareWithLive(plan, deployment, watched, cloudflare, github);
+      if (result.why) console.log(`${deployment.worker}: deploying, ${result.why}`);
+      results.push(result);
+    }
+    if (results.every(result => result.since)) return { state: 'unchanged', since: results[0].since };
   }
   const values = secretsFile ? JSON.parse(readFileSync(secretsFile, 'utf8')) : {};
   const names = Object.keys(values);

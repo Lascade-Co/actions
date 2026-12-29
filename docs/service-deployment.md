@@ -112,6 +112,9 @@ jobs:
   only; its `name` is the Worker. The top level is for local work, and only its
   inheritable settings and `main` carry over.
 - `project_slug` and `assets` are refused with a folder.
+- A `status` event from this runner (`service-deploy/...`) never starts a
+  request, so a caller cannot loop on its own result. Still filter on the context
+  you wait for.
 - The upload message is `<repo>@<sha> folder=<folder>`. A Worker last deployed
   from the root or another folder is refused, so a wrong `name` cannot replace
   another Worker of the repo. To move one, an admin adds it to `SERVICE_ADOPT`.
