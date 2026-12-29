@@ -79,8 +79,22 @@ test('the checkouts and the artifact have exactly these settings', () => {
     'if-no-files-found: error',
     'retention-days: 1',
   ]);
-  assert.deepEqual(block(named('Pack the helper without its git data'), 'env')[0], 'SHA: ${{ steps.pin.outputs.sha }}');
   assert.match(checksJob, /uses: actions\/checkout@v7\n {8}with:\n {10}fetch-depth: 0\n {10}persist-credentials: false\n/);
+});
+
+test('every step of the helper job has exactly this env', () => {
+  assert.deepEqual(helperSteps.map(text => [/^- name: (.*)$/m.exec(text)?.[1], block(text, 'env')]), [
+    ['Require a private caller', ['PRIVATE: ${{ github.event.repository.private }}']],
+    ['Require the helper key', ['HAS_KEY: ${{ secrets.helper_key != \'\' }}']],
+    ['Check out the calling repository', []],
+    ['Download the helper check at this workflow\'s commit', ['CONTROL_SHA: ${{ job.workflow_sha }}']],
+    ['Find the pinned helper commit', ['HELPER: ${{ inputs.helper }}']],
+    ['Fetch the helper at that commit', []],
+    ['Pack the helper without its git data', ['SHA: ${{ steps.pin.outputs.sha }}', 'ARTIFACT: web-checks-helper-${{ inputs.folder }}-${{ github.run_attempt }}']],
+    ['Hand the helper to the checks', []],
+  ]);
+  // `block` reads one env in block form; nothing may hide in another.
+  for (const text of helperSteps) assert.equal((text.match(/^ *env:/gm) ?? []).length, block(text, 'env').length ? 1 : 0);
 });
 
 test('the key is optional and appears in two places only, and the token can only read', () => {
@@ -98,7 +112,6 @@ test('the key is optional and appears in two places only, and the token can only
 });
 
 test('only a private caller with a key gets past the first two steps', () => {
-  assert.deepEqual(block(named('Require a private caller'), 'env'), ['PRIVATE: ${{ github.event.repository.private }}']);
   for (const [value, status] of [['true', 0], ['false', 1], ['', 1]]) {
     assert.equal(bash('Require a private caller', { env: { ...process.env, PRIVATE: value } }).status, status, value);
     assert.equal(bash('Require the helper key', { env: { ...process.env, HAS_KEY: value } }).status, status, value);
