@@ -46,7 +46,7 @@ export async function main(command, env = process.env) {
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `${name}=${value}\n`);
   };
   const github = (path, options) => request(`https://api.github.com${path}`, env.GH_TOKEN, options);
-  const cloudflare = async path => (await request(`https://api.cloudflare.com/client/v4${path}`, env.CLOUDFLARE_API_TOKEN)).result;
+  const cloudflare = async (path, options) => (await request(`https://api.cloudflare.com/client/v4${path}`, env.CLOUDFLARE_API_TOKEN, options)).result;
   const payload = JSON.parse(env.PAYLOAD_JSON);
   const source = validatePayload(payload);
   const describe = result => console.log(`Service deploy: ${result.repo} · ${result.deployments.map(d => d.worker).join(', ')}`);

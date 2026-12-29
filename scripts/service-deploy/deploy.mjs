@@ -9,7 +9,8 @@ import { assert } from '../vinext/config.mjs';
 import { run } from '../vinext/build.mjs';
 import { listVersions, newest } from '../vinext/deploy.mjs';
 import { filesUnder, hashFile } from './build.mjs';
-import { bindingKind, bindingNames, configBindings, entryName, saysDeployed, settingsFor, uploadConfig, uploadMessage } from './contract.mjs';
+import { bindingKind, bindingNames, configBindings, entryName, hasWorkflows, registrationKeys, saysDeployed, settingsFor, uploadConfig, uploadMessage } from './contract.mjs';
+import { parseJsonc } from './jsonc.mjs';
 
 // Files Wrangler might read as settings have no place among the modules.
 const forbidden = path => path.split('/').some(part => part.startsWith('.') || part.startsWith('wrangler.'));
@@ -106,8 +107,8 @@ export async function currentState(plan, deployment, cloudflare) {
   const own = recent.find(version => sameRepo(repoOf(version), plan.repo));
   const uploaded = own && await versionDetail(plan, deployment, own.id, cloudflare);
   const service = await cloudflare(`/accounts/${plan.account_id}/workers/services/${deployment.worker}`);
-  const deployedFrom = service?.default_environment?.script?.last_deployed_from;
-  return { active, versions, latest: versions[0], owners, folders, uploaded, deployedFrom, listed: listed.map(secret => secret.name), schedules: await schedulesOf(plan, deployment, cloudflare) };
+  const script = service?.default_environment?.script;
+  return { active, versions, latest: versions[0], owners, folders, uploaded, deployedFrom: script?.last_deployed_from, migrationTag: script?.migration_tag, listed: listed.map(secret => secret.name), schedules: await schedulesOf(plan, deployment, cloudflare) };
 }
 
 // One repo cannot take over another's Worker and its secrets by accident.
@@ -168,12 +169,18 @@ function checkWorker(plan, wrangler, deployment, state, adopt) {
 }
 
 // Errors give counts only: a secret's name can be personal.
-export async function verify({ before, after, deployment }) {
-  const lost = before.secrets.filter(name => !after.secrets.includes(name)).length;
+function checkKept(before, after, deployment) {
+  const lost = before.filter(name => !after.includes(name)).length;
   assert(lost === 0, `${lost} ${lost === 1 ? 'secret that should exist is' : 'secrets that should exist are'} missing from ${deployment.worker}`);
+}
+
+const sameSchedules = (left, right) => isDeepStrictEqual([...left].sort(), [...right].sort());
+
+export async function verify({ before, after, deployment }) {
+  checkKept(before.secrets, after.secrets, deployment);
   assert(after.uploaded && after.versions.length === 1 && after.versions[0].version_id === after.uploaded && after.versions[0].percentage === 100,
     `The new version of ${deployment.worker} does not have 100% of traffic`);
-  assert(deployment.crons === null || isDeepStrictEqual([...after.schedules].sort(), [...deployment.crons].sort()),
+  assert(deployment.crons === null || sameSchedules(after.schedules, deployment.crons),
     `The schedules of ${deployment.worker} differ from triggers.crons`);
 }
 
@@ -190,6 +197,19 @@ async function outcome(plan, deployment, tag, cloudflare, ran) {
     return active.some(version => version.version_id === uploaded) ? 'Live but failed checks' : 'Uploaded but not serving';
   } catch {
     return 'State unknown';
+  }
+}
+
+const serverError = error => /^API request failed \(5/.test(error.message);
+
+async function retrying(action, pause) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await action();
+    } catch (error) {
+      if (attempt === 6 || !serverError(error)) throw error;
+      await pause(2000);
+    }
   }
 }
 
@@ -211,7 +231,7 @@ async function confirm(plan, deployment, tag, secrets, cloudflare, pause) {
         };
       }
     } catch (error) {
-      if (attempt === attempts || !/^API request failed \(5/.test(error.message)) throw error;
+      if (attempt === attempts || !serverError(error)) throw error;
       await pause(2000);
       continue;
     }
@@ -240,7 +260,7 @@ async function servingCommit(plan, deployment, cloudflare) {
   if (from < 0) return undefined;
   for (const version of history.slice(from, from + ownerSearch)) {
     if (repoOf(version)) {
-      return sameRepo(repoOf(version), plan.repo) && folderOf(version) === plan.folder
+      return sameRepo(repoOf(version), plan.repo) && folderOf(version) === (plan.folder ?? '')
         ? /@([a-f0-9]{7,40})/i.exec(version.annotations['workers/message'])[1] : undefined;
     }
     if (version.annotations?.['workers/triggered_by'] !== 'secret') return undefined;
@@ -255,7 +275,7 @@ async function compareWithLive(plan, deployment, watched, cloudflare, github) {
   try {
     const commit = await servingCommit(plan, deployment, cloudflare);
     if (!commit) return { why: 'no serving commit' };
-    if (deployment.crons !== null && !isDeepStrictEqual((await schedulesOf(plan, deployment, cloudflare)).sort(), [...deployment.crons].sort())) return { why: 'schedules differ' };
+    if (deployment.crons !== null && !sameSchedules(await schedulesOf(plan, deployment, cloudflare), deployment.crons)) return { why: 'schedules differ' };
     // An upload that went live can still have failed afterwards.
     const statuses = await github(`/repos/${plan.repo}/commits/${commit}/statuses?per_page=100`);
     const last = statuses.find(status => status.context === `service-deploy/production/${plan.folder}`);
@@ -270,6 +290,98 @@ async function compareWithLive(plan, deployment, watched, cloudflare, github) {
     return changed === undefined ? { since: commit } : { why: `changed: ${changed}` };
   } catch (error) {
     return { why: error.message };
+  }
+}
+
+// A version's Workflow bindings, in one order. Cloudflare may leave the script
+// out when it is the Worker's own.
+const workflowBindings = (version, worker) => version.resources.bindings.filter(binding => binding.type === 'workflow')
+  .map(({ name, workflow_name, class_name, script_name }) => ({ binding: name, name: workflow_name, class_name, script_name: script_name || worker }))
+  .toSorted((a, b) => a.binding.localeCompare(b.binding));
+
+// How an admin deploys the Worker by hand, which registers its Workflows.
+function byHand(plan, deployment) {
+  const config = plan.folder ? ` --config ${plan.folder}/wrangler.jsonc` : '';
+  const env = deployment.env === null ? '' : ` --env ${deployment.env}`;
+  const message = uploadMessage({ ...plan, sha: '$(git rev-parse HEAD)' });
+  return `An admin does it once by hand, from a checkout of main: \`pnpm exec wrangler deploy${config}${env} --message "${message}"\`, then re-runs this`;
+}
+
+// The config the serving version was uploaded from, or nothing if that cannot be told.
+async function servingSettings(plan, deployment, cloudflare, github) {
+  try {
+    const commit = await servingCommit(plan, deployment, cloudflare);
+    if (!commit) return undefined;
+    const file = await github(`/repos/${plan.repo}/contents/${posix.join(plan.folder ?? '', 'wrangler.jsonc')}?ref=${commit}`);
+    return settingsFor(parseJsonc(Buffer.from(file.content, 'base64').toString('utf8'), 'wrangler.jsonc'), deployment.env);
+  } catch {
+    return undefined;
+  }
+}
+
+// What a Worker with Workflows must already have: an upload registers nothing and
+// applies no migration.
+async function checkRegistered(plan, wrangler, deployment, state, cloudflare, github) {
+  const settings = settingsFor(wrangler, deployment.env);
+  const { worker } = deployment;
+  const version = state.versions.find(found => found.id === state.active[0]?.version_id);
+  const serving = version ? workflowBindings(version, worker) : [];
+  for (const { binding, name, class_name, script_name = worker } of settings.workflows) {
+    const wanted = { binding, name, class_name, script_name: worker };
+    assert(script_name === worker && serving.some(found => isDeepStrictEqual(found, wanted)),
+      `The serving version of ${worker} does not bind the Workflow ${name} as ${binding} with its class ${class_name}. A new, renamed or re-classed Workflow, or another Worker's, is not set up by this runner. ${byHand(plan, deployment)}`);
+  }
+
+  const tag = settings.migrations?.at(-1)?.tag;
+  assert(tag === undefined || tag === state.migrationTag, `${worker} has a pending Durable Object migration, which this upload cannot apply. ${byHand(plan, deployment)}`);
+
+  const deployed = await servingSettings(plan, deployment, cloudflare, github);
+  for (const entry of settings.workflows) {
+    if (!deployed) {
+      assert(registrationKeys.every(key => entry[key] === undefined),
+        `The settings of the Workflow ${entry.name} of ${worker} cannot be compared with what is deployed, and an upload does not apply them. ${byHand(plan, deployment)}`);
+      continue;
+    }
+    const before = deployed.workflows?.find(found => found.name === entry.name) ?? {};
+    const changed = registrationKeys.filter(key => !isDeepStrictEqual(entry[key], before[key]));
+    assert(changed.length === 0, `${changed.join(', ')} of the Workflow ${entry.name} of ${worker} changed, and an upload does not apply ${changed.length === 1 ? 'it' : 'them'}. ${byHand(plan, deployment)}`);
+  }
+}
+
+// The id Wrangler reports for what it uploaded, from its output file.
+function uploadedVersion(path) {
+  const entry = readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)).find(found => found.type === 'version-upload');
+  assert(typeof entry?.version_id === 'string' && /^[A-Za-z0-9-]+$/.test(entry.version_id), 'Wrangler reported no uploaded version');
+  return entry.version_id;
+}
+
+// Read back before it serves anyone. Going live has no --strict, so this also
+// looks again for changes made in the meantime.
+async function checkBeforeLive(plan, wrangler, deployment, { id, tag, serving, secrets }, cloudflare, pause) {
+  const { worker } = deployment;
+  const uploaded = await retrying(() => versionDetail(plan, deployment, id, cloudflare), pause);
+  assert(uploaded.annotations?.['workers/tag'] === tag, `Version ${id} of ${worker} is not the one just uploaded`);
+  const before = await retrying(() => versionDetail(plan, deployment, serving, cloudflare), pause);
+  const declared = settingsFor(wrangler, deployment.env).workflows.map(entry => entry.binding);
+  // One taken out of the config is meant to go.
+  const expected = workflowBindings(before, worker).filter(binding => declared.includes(binding.binding));
+  assert(isDeepStrictEqual(workflowBindings(uploaded, worker), expected), `The Workflow bindings of the uploaded version of ${worker} differ from those of the serving one`);
+  checkKept(secrets, secretsOf(uploaded), deployment);
+  const active = await retrying(() => activeVersions(plan, deployment, cloudflare), pause);
+  const latest = newest(await retrying(() => listVersions(cloudflare, workerPath(plan, deployment.worker)), pause));
+  assert(active.length === 1 && active[0].version_id === serving && latest?.id === id, `${worker} was changed while this run uploaded: run it again`);
+}
+
+// What `wrangler deploy` sets beside the version, and `versions deploy` does not.
+// It would reach the Workflows API, so `wrangler triggers deploy` is not used.
+async function applyTriggers(plan, deployment, cloudflare) {
+  const path = workerPath(plan, deployment.worker);
+  const address = await cloudflare(`${path}/subdomain`);
+  if (address.enabled || address.previews_enabled) {
+    await cloudflare(`${path}/subdomain`, { method: 'POST', headers: { 'Cloudflare-Workers-Script-Api-Date': '2025-08-01' }, body: JSON.stringify({ enabled: false, previews_enabled: false }) });
+  }
+  if (deployment.crons !== null && !sameSchedules(await schedulesOf(plan, deployment, cloudflare), deployment.crons)) {
+    await cloudflare(`${path}/schedules`, { method: 'PUT', body: JSON.stringify(deployment.crons.map(cron => ({ cron }))) });
   }
 }
 
@@ -309,6 +421,7 @@ export async function deploy(plan, wrangler, { bundleRoot, secretsFile, wrangler
     assert(clashes === 0, `${clashes} Infisical value(s) are named like something that is also a binding or var of ${deployment.worker}`);
   }
   const secretsBefore = [];
+  const servingIds = [];
   for (const deployment of plan.deployments) {
     let state;
     try {
@@ -318,6 +431,8 @@ export async function deploy(plan, wrangler, { bundleRoot, secretsFile, wrangler
       throw new Error(`Worker ${deployment.worker} does not exist or the deploy token cannot reach it: an admin creates it first and adds it to the token. ${error.message}`);
     }
     secretsBefore.push(checkWorker(plan, wrangler, deployment, state, env.SERVICE_ADOPT));
+    if (hasWorkflows(settingsFor(wrangler, deployment.env))) await checkRegistered(plan, wrangler, deployment, state, cloudflare, github);
+    servingIds.push(state.active[0]?.version_id);
   }
   if (await superseded()) return { state: 'superseded' };
 
@@ -349,18 +464,32 @@ export async function deploy(plan, wrangler, { bundleRoot, secretsFile, wrangler
           if (existsSync(source)) cpSync(source, join(directory, 'assets'), { recursive: true });
         }
         writeFileSync(join(directory, 'wrangler.json'), JSON.stringify(config));
+        const secrets = [...new Set([...secretsBefore[index], ...names])];
         // --strict: stop instead of overriding changes made outside Wrangler.
-        execute(process.execPath, [wranglerBin, 'deploy', '--config', 'wrangler.json', '--no-bundle', '--strict', '--tag', tag,
-          '--message', uploadMessage(plan), ...(secretsPath ? ['--secrets-file', secretsPath] : [])], { cwd: directory, env: childEnv });
-        ran = true;
-        await confirm(plan, deployment, tag, [...new Set([...secretsBefore[index], ...names])], cloudflare, pause);
+        const upload = ['--config', 'wrangler.json', '--no-bundle', '--strict', '--tag', tag,
+          '--message', uploadMessage(plan), ...(secretsPath ? ['--secrets-file', secretsPath] : [])];
+        const wranglerRun = (args, extra) => execute(process.execPath, [wranglerBin, ...args], { cwd: directory, env: { ...childEnv, ...extra } });
+        if (hasWorkflows(settingsFor(wrangler, deployment.env))) {
+          const output = join(work, `${index}.output`);
+          wranglerRun(['versions', 'upload', ...upload], { WRANGLER_OUTPUT_FILE_PATH: output });
+          ran = true;
+          const id = uploadedVersion(output);
+          await checkBeforeLive(plan, wrangler, deployment, { id, tag, serving: servingIds[index], secrets }, cloudflare, pause);
+          wranglerRun(['versions', 'deploy', `${id}@100`, '-y', '--config', 'wrangler.json', '--message', uploadMessage(plan)]);
+          await applyTriggers(plan, deployment, cloudflare);
+        } else {
+          wranglerRun(['deploy', ...upload]);
+          ran = true;
+        }
+        await confirm(plan, deployment, tag, secrets, cloudflare, pause);
         results[deployment.worker] = 'Live';
       } catch (error) {
         results[deployment.worker] = await outcome(plan, deployment, tag, cloudflare, ran);
         for (const later of plan.deployments.slice(index + 1)) results[later.worker] = 'Not deployed';
         const summary = Object.entries(Object.groupBy(Object.keys(results), worker => results[worker]))
           .map(([state, workers]) => `${state}: ${workers.join(', ')}.`).join(' ');
-        throw new Error(`Deployment stopped, nothing was rolled back. ${summary} Cause: ${error.message}`);
+        const kept = results[deployment.worker] === 'Uploaded but not serving' ? ` The old version of ${deployment.worker} keeps serving.` : '';
+        throw new Error(`Deployment stopped, nothing was rolled back. ${summary}${kept} Cause: ${error.message}`);
       }
     }
     return { state: 'deployed' };

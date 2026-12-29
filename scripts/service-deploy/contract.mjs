@@ -221,8 +221,25 @@ function validateSettings(settings, where, folder) {
   if (settings.triggers) assert(Array.isArray(settings.triggers.crons) && settings.triggers.crons.every(cron => typeof cron === 'string' && cron), `${where}triggers.crons must be a list of schedules`);
   checkVarNames(settings.vars, '', where);
   checkBindings(settings, where);
+  checkWorkflows(settings, where);
   checkMigrations(settings.migrations, where);
   assert(!(settings.d1_databases ?? []).some(database => database.migrations_dir !== undefined), `${where}d1_databases declares migrations_dir: D1 migrations are not applied by this runner yet, so remove it and apply them yourself`);
+}
+
+// The deploy token may not call the Workflows API, so a Worker with `workflows`
+// is uploaded and put live as two steps, which register nothing.
+export const hasWorkflows = settings => Boolean(settings.workflows?.length);
+// What only registering a Workflow sets.
+export const registrationKeys = ['limits', 'concurrency', 'schedules', 'default_retention', 'jurisdiction'];
+const workflowKeys = ['binding', 'name', 'class_name', 'script_name', 'remote', ...registrationKeys];
+
+function checkWorkflows(settings, where) {
+  if (!hasWorkflows(settings)) return;
+  assert(!settings.queues?.consumers?.length, `${where}queues.consumers cannot be used with workflows: the way such a Worker is deployed does not set consumers`);
+  for (const entry of settings.workflows) {
+    for (const key of Object.keys(entry)) assert(workflowKeys.includes(key), `Unsupported key in wrangler.jsonc: ${where}workflows.${key}`);
+    assert(filled(entry.class_name), `${where}workflows ${entry.binding} needs class_name`);
+  }
 }
 
 // The resource each binding reaches, as `kind:resource` with the binding's name.
@@ -362,7 +379,23 @@ export function uploadConfig(wrangler, deployment) {
   const result = { name: settings.name, main: `bundle/${entryName(settings.main)}`, no_bundle: true };
   for (const key of copied) if (settings[key] !== undefined) result[key] = structuredClone(settings[key]);
   if (result.assets) result.assets.directory = 'assets';
+  if (hasWorkflows(result)) bindWorkflows(result);
   return result;
+}
+
+// Named under `workflows`, Wrangler asks the Workflows API about each one before
+// uploading. As `unsafe` bindings it sends the same binding and asks nothing.
+// Only the runner writes `unsafe`: a repo's config may not hold it.
+function bindWorkflows(config) {
+  config.unsafe = {
+    bindings: config.workflows.map(({ binding, name, class_name, script_name }) => ({
+      type: 'workflow', name: binding, workflow_name: name, class_name, ...(script_name ? { script_name } : {}),
+    })),
+  };
+  delete config.workflows;
+  // `wrangler deploy` switches observability off when it is left out; going live
+  // in two steps only sets what the config names.
+  config.observability ??= { enabled: false };
 }
 
 // What `wrangler preview` is given. Its bindings come from `previews` alone, and

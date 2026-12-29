@@ -8,7 +8,7 @@ The repo's code never runs in the job that holds the Cloudflare token.
 | `plan` | checks the request, that the commit may be deployed, and the config | none |
 | `source` | checks the commit out and seals it to `build`'s key; runs none of it | the CI App key, the repo age key |
 | `build` | `pnpm install --frozen-lockfile`, `pnpm run check:deploy`, then `wrangler deploy --dry-run --outdir` with the repo's own Wrangler | none: no secret at all |
-| `deploy` | installs the pinned Wrangler, checks the bundle, uploads it with `--no-bundle`, verifies | Cloudflare (upload step), Infisical (the step before) |
+| `deploy` | installs the pinned Wrangler, checks the bundle, uploads it with `--no-bundle` (a Worker [with Workflows](#workers-with-workflows) in two steps), verifies | Cloudflare (upload step), Infisical (the step before) |
 | `report` | commit status `service-deploy/production` | none |
 
 Only `main` deploys to production. There is no `dev` branch. Pull requests can be
@@ -52,6 +52,66 @@ it already had, and the real upload would then fail.
 
 A request names only the repo and the commit, plus `project_slug`. Call it with
 [`triggers/service-deploy.yml`](../triggers/service-deploy.yml).
+
+## Workers with Workflows
+
+`wrangler deploy` registers each Workflow through the Workflows API, and even
+checks each one there before uploading. The deploy token (Editor on named
+Workers) may not call that API: it answers `10105 not_entitled`, and only
+Workers Scripts Write on every Worker of the account would cover it. So a Worker
+whose config has `workflows` is deployed without it:
+
+1. The upload config names no `workflows`. Each entry is written as an
+   `unsafe.bindings` entry of type `workflow`, which Wrangler sends unchanged.
+   Only the runner writes `unsafe`; a repo's config may not.
+2. `wrangler versions upload --strict` uploads a version that serves nobody.
+3. The runner reads it back. Its Workflow bindings must equal those of the
+   serving version (without any taken out of the config), it must have every
+   secret, and nothing may have changed on the Worker meanwhile.
+4. `wrangler versions deploy <id>@100` puts it live, and sets `observability`
+   (off when the config leaves it out, as `wrangler deploy` does).
+5. The runner switches off `workers.dev` and preview addresses if they were
+   turned on, sets the schedules if they differ from `triggers.crons`, and
+   verifies as for any Worker.
+
+A Workflow job already running finishes on the old code; one started later runs
+the new code. If anything fails before step 4 is done, the old version keeps
+serving.
+
+Not run yet: whether the deploy token may upload and put live a version this way.
+The first real run shows it, and a refusal leaves the old version serving.
+
+### A new Workflow: once, by hand
+
+The runner registers nothing. Every entry must already be bound on the serving
+version, with the same `binding`, `name` and `class_name`. A new, renamed or
+re-classed Workflow, a `script_name` of another Worker, a changed `limits`,
+`concurrency`, `schedules`, `default_retention` or `jurisdiction`, and a pending
+Durable Object migration are refused before the upload. For these, an admin whose
+login may edit Workflows deploys once from a checkout of `main`:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm exec wrangler deploy --message "Lascade-Co/<repo>@$(git rev-parse HEAD)"
+```
+
+Add `--env <env>` for a several-Worker config. For a folder, add
+`--config <folder>/wrangler.jsonc` and end the message with ` folder=<folder>`.
+The error names the exact command. Then re-run the deploy.
+
+The settings are compared with `wrangler.jsonc` at the serving commit. When there
+is none to compare with (a hand deploy with another message), any such setting is
+refused, and one that was removed goes unnoticed.
+
+### What is different for such a Worker
+
+- `queues.consumers` are refused: this way of deploying sets no consumers.
+- Going live has no `--strict` of its own. The upload's has: a dashboard change
+  or a change through the API stops it. Wrangler compares a dashboard change
+  with a config that names no Workflows, so after any dashboard edit it refuses.
+- `--strict` no longer notices a Workflow that another Worker has since taken
+  over by name: that check is the Workflows API's.
+- A Workflow deleted in Cloudflare is not noticed while the binding is there.
 
 ## Which repo owns a Worker
 
@@ -218,6 +278,12 @@ most recently updated open pull request takes its place, or the Preview is
 deleted. Closing any other changes nothing. A Preview that does not say what it
 shows is left alone: delete it by hand.
 
+**Workflows.** A Preview does not get Workflows of its own: a binding in
+`previews.workflows` reaches an existing one, which runs the code of the Worker
+that registered it, not the pull request's. It may not name one of production's.
+`wrangler preview` does not call the Workflows API; whether the deploy token may
+create a Preview with such a binding is not run yet.
+
 **What this does not protect.** A pull request's code runs with real staging
 values: it can list any value of the project `main` names in `secrets.required`,
 and use every staging binding `main` grants. Everyone who can open one from a
@@ -242,6 +308,9 @@ Also refused:
 - `build`: it would run again during the upload, next to the token.
 - `route` and `routes`: hostnames are managed outside this runner.
 - `d1_databases[].migrations_dir`: D1 migrations are not applied yet.
+- A `workflows` entry with any other key than `binding`, `name`, `class_name`,
+  `script_name`, `remote` and the settings [above](#a-new-workflow-once-by-hand),
+  or without `class_name`; and `queues.consumers` beside `workflows`.
 - `deleted_classes`, and `transferred_classes` with `from_script`, in
   `migrations`: an admin does these by hand, then removes the key from that entry
   and keeps its `tag`.
@@ -335,7 +404,7 @@ config without a refusal from the runner.
 
 ### Wrangler's `--strict` refusal
 
-The upload uses `--strict`, so Wrangler aborts instead of overriding changes made
+The upload uses `--strict` (`deploy` and `versions upload` alike), so Wrangler aborts instead of overriding changes made
 outside it: a Worker last changed through the API, or dashboard settings that
 the config would undo. To clear it, an admin checks what changed, puts anything
 to keep into the config, and deploys once by hand from a checkout of `main`,
