@@ -75,15 +75,19 @@ whose config has `workflows` is deployed without it:
    turned on, sets the schedules if they differ from `triggers.crons`, and
    verifies as for any Worker.
 
-A Workflow job already running finishes on the old code; one started later runs
-the new code. If anything fails before the new version goes live, the old version
+A Workflow job already running survives the deploy, but its remaining steps may run
+the new code: a job asleep across one did, another did not. Finished steps keep
+their results. So a new version must cope with half-done jobs: keep step names and
+what steps return compatible. A job started later runs the new code.
+
+If anything fails before the new version goes live, the old version
 keeps serving. After that the new one serves, even if the rest fails: a failure
 in the second half of step 4 leaves the `observability` setting as it was, and
 one in step 4 or 5 can leave the schedules as they were. The run then says
 `Live but failed checks`; re-run it.
 
-Not run yet: whether the deploy token may upload and put live a version this way.
-The first real run shows it, and a refusal leaves the old version serving.
+The deploy token is enough for this: tried with two real deploys in a row, each
+changing the schedule.
 
 ### A new Workflow: once, by hand
 
