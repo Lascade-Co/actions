@@ -47,6 +47,10 @@ test('the previews block follows the same rules as production', () => {
   refused(w => { w.previews.queues = { consumers: [{ queue: 'q' }] }; }, /consumers/);
 });
 
+test('assets are refused with staging, since a Preview would run without them', () => {
+  refused(w => { w.assets = { directory: 'public', run_worker_first: true }; }, /assets are not supported with staging/);
+});
+
 test('a preview may not reach anything production is bound to', () => {
   const both = (production, preview = production) => w => { Object.assign(w, production); Object.assign(w.previews, preview); };
   const cases = [

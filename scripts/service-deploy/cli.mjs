@@ -9,7 +9,7 @@ import { loadSecrets } from '../vinext/secrets.mjs';
 import { build } from './build.mjs';
 import { minimumWranglerVersion, plan, unchangedDescription, validatePayload } from './contract.mjs';
 import { deploy } from './deploy.mjs';
-import { closeStaging, deployStaging, nextPull } from './staging.mjs';
+import { closeStaging, deployStaging, isShowable, nextPull, pullOf } from './staging.mjs';
 import { parseJsonc } from './jsonc.mjs';
 
 const readFile = async (repo, sha, name, github) => {
@@ -72,6 +72,12 @@ export async function main(command, env = process.env) {
     if (source.folder && pull === undefined && await mainHead() !== source.sha) {
       output('superseded', 'true');
       console.log('A newer commit is on main; this one is not built.');
+      return;
+    }
+    // Nothing of a pull request is read or built unless GitHub vouches for it.
+    if (pull !== undefined && !isShowable(await pullOf(source.repo, pull, github), source.repo, source.sha)) {
+      output('superseded', 'true');
+      console.log(`#${pull} is not an open, ready pull request of this repo into main at this commit; nothing is built.`);
       return;
     }
     const result = plan(payload, await fetchSource(source, github));

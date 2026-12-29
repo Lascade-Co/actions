@@ -18,7 +18,7 @@ const pull = (number, commit) => ({
   head: { sha: commit, repo: { full_name: repo } }, base: { ref: 'main', repo: { full_name: repo } },
 });
 
-function api(t, { pulls = [], preview, secrets = [] } = {}) {
+function api(t, { pulls = [], preview, secrets = [], shownPull = pull(13, sha) } = {}) {
   const calls = [];
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
@@ -33,7 +33,7 @@ function api(t, { pulls = [], preview, secrets = [] } = {}) {
     if (pathname.endsWith('/contents/wrangler.jsonc')) return file(JSON.stringify(stagingConfig()));
     if (pathname.endsWith('/commits/heads/main')) return reply({ sha: head });
     if (pathname.endsWith('/pulls')) return reply(pulls);
-    if (/\/pulls\/\d+$/.test(pathname)) return reply({ state: 'closed' });
+    if (/\/pulls\/\d+$/.test(pathname)) return reply(shownPull);
     if (pathname.includes('/statuses/')) return reply({});
     if (pathname.endsWith('/universal-auth/login')) return reply({ accessToken: 'x' });
     if (pathname.endsWith('/secrets/raw')) return reply({ secrets });
@@ -59,6 +59,21 @@ test('plan reads a pull request at its own head, whatever main is', async t => {
   assert.equal(outputs(box).wrangler_version, '4.176.0');
   assert.equal(outputs(box).superseded, undefined);
   assert.ok(calls.filter(call => call.path.includes('/contents/')).every(call => call.search === `?ref=${sha}`));
+});
+
+// Nothing is checked out for a pull request GitHub does not vouch for.
+test('plan ends a pull request that may not be shown before reading any of it', async t => {
+  for (const shownPull of [
+    pull(13, next), { ...pull(13, sha), draft: true }, { ...pull(13, sha), state: 'closed' },
+    { ...pull(13, sha), head: { sha, repo: { full_name: 'Someone/fork' } } },
+    { ...pull(13, sha), base: { ref: 'dev', repo: { full_name: repo } } },
+  ]) {
+    const box = scratch(t);
+    const calls = api(t, { shownPull });
+    await main('plan', env(box));
+    assert.deepEqual(outputs(box), { superseded: 'true' });
+    assert.equal(calls.some(call => call.path.includes('/contents/')), false);
+  }
 });
 
 test('when a pull request closes, plan picks the next one to build', async t => {
@@ -96,7 +111,7 @@ test('a pull request takes Infisical staging, a push takes prod', async t => {
 test('closing with nothing to show next deletes the Preview that shows it', async t => {
   const box = scratch(t);
   box.write('wrangler.js', `require('node:fs').writeFileSync(${JSON.stringify(box.path('ran'))}, JSON.stringify(process.argv.slice(2)));`);
-  const calls = api(t, { preview: { id: 'd', annotations: { 'workers/message': `${repo}#13@${sha}`, 'workers/tag': 'run-1-x' }, env: {} } });
+  const calls = api(t, { shownPull: { state: 'closed' }, preview: { id: 'd', annotations: { 'workers/message': `${repo}#13@${sha}`, 'workers/tag': 'run-1-x' }, env: {} } });
   await main('deploy', env(box, request({ pr_action: 'closed' }), {
     CLOUDFLARE_API_TOKEN: 't', CLOUDFLARE_ACCOUNT_ID: account, WRANGLER_BIN: box.path('wrangler.js'), RUN_ID: '7', BUILD_RESULT: 'skipped', PATH: process.env.PATH,
   }));
@@ -139,6 +154,8 @@ test('the job that runs the repo\'s code has no key that reaches other repos', (
   // The source arrives sealed from the job that holds the key and runs none of it.
   assert.match(job('plan'), /actions\/checkout[^]*persist-credentials: false[^]*seal-pack --include-hidden "service-source/);
   assert.doesNotMatch(job('plan'), /pnpm/);
+  // Packing drops the empty folders git needs to see a repository.
+  assert.match(job('build'), /seal-unpack source app\n {10}mkdir -p app\/\.git\/refs\/heads app\/\.git\/refs\/tags app\/\.git\/objects\/info app\/\.git\/objects\/pack\n/);
 });
 
 test('a closed pull request with no successor goes straight to the deploy job', () => {

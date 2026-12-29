@@ -21,10 +21,11 @@ const orNull = promise => promise.catch(error => {
 const previewPath = ({ account_id, worker }) => `/accounts/${account_id}/workers/workers/${worker}/previews/${previewName}`;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-// An open, ready pull request of this repo into main.
-const isShowable = (pull, repo) => pull?.state === 'open' && pull.draft === false &&
-  pull.head?.repo?.full_name === repo && pull.base?.repo?.full_name === repo && pull.base.ref === 'main';
-const pullOf = (repo, number, github) => github(`/repos/${repo}/pulls/${number}`);
+// An open, ready pull request of this repo into main, at `sha` when given.
+export const isShowable = (pull, repo, sha) => pull?.state === 'open' && pull.draft === false &&
+  pull.head?.repo?.full_name === repo && pull.base?.repo?.full_name === repo && pull.base.ref === 'main' &&
+  (sha === undefined || pull.head.sha === sha);
+export const pullOf = (repo, number, github) => github(`/repos/${repo}/pulls/${number}`);
 
 export async function nextPull(repo, closed, github) {
   const pulls = await github(`/repos/${repo}/pulls?state=open&base=main&sort=updated&direction=desc&per_page=100`);
@@ -136,10 +137,9 @@ async function showOnStaging(plan, wrangler, { bundleRoot, secretsFile, base, re
   assert(base?.name === deployment.worker && base.previews,
     `Staging is switched on by main: its wrangler.jsonc must name the Worker ${deployment.worker} and have a previews block`);
   const close = () => closeStaging({ ...info, number: replaces }, { ...options, env, github, cloudflare, pause });
-  const current = async () => {
-    const pull = await pullOf(plan.repo, plan.pr_number, github);
-    return isShowable(pull, plan.repo) && pull.head.sha === plan.sha;
-  };
+  const current = async () => isShowable(await pullOf(plan.repo, plan.pr_number, github), plan.repo, plan.sha);
+  // Reopened since this run was asked for: it keeps what it shows.
+  if (replaces && (await pullOf(plan.repo, replaces, github)).state !== 'closed') return { state: 'kept' };
   if (!await current()) return replaces ? close() : { state: 'superseded' };
   checkArtifact(plan, wrangler, bundleRoot);
 

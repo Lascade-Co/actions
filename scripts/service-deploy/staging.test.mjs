@@ -245,6 +245,10 @@ test('when the next one cannot be shown, the closed one still leaves', async t =
   assert.deepEqual(made.commands.map(call => Boolean(call.delete)), [true]);
 });
 
+test('a close that arrives after a reopen changes nothing', async t => {
+  await untouched(t, { pulls: [pull(12), pull(13, other)], replaces: 13, latest: showing(13, 900) }, { state: 'kept' });
+});
+
 test('the next pull request is the most recently updated one that may be shown', async () => {
   const listed = [
     pull(20, sha, { draft: true }), pull(21, sha, { head: { sha, repo: { full_name: 'Someone/fork' } } }),

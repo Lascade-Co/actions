@@ -171,7 +171,10 @@ jobs:
       - name: Unseal the source
         env:
           REPO_AGE_KEY: ${{ secrets.REPO_AGE_KEY }}
-        run: seal-unpack source app
+        # Packing drops empty folders, and git needs these to see a repository.
+        run: |
+          seal-unpack source app
+          mkdir -p app/.git/refs/heads app/.git/refs/tags app/.git/objects/info app/.git/objects/pack
 
       - name: Set up the project's pinned pnpm version
         uses: pnpm/action-setup@v6.0.8

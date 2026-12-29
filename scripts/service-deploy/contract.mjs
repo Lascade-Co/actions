@@ -282,6 +282,7 @@ export function plan(payload, { pkg, wrangler }) {
   const top = ['$schema', 'name', 'main', 'env', ...copied, ...(request.staging ? ['previews'] : [])];
   checkKeys(wrangler, '', top);
   assert(!request.staging || (wrangler.main !== undefined && wrangler.env === undefined), 'staging needs a single Worker: a top-level main and no env');
+  assert(!request.staging || !wrangler.assets, 'assets are not supported with staging yet: the Preview would run without them');
   let targets;
   // A folder may keep a local Worker at the top and the real one in env.production.
   if (request.folder && wrangler.main !== undefined && plain(wrangler.env?.production)) {
