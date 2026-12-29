@@ -28,7 +28,7 @@ function sourceMapComment(content) {
   return undefined;
 }
 
-function checkArtifact(plan, wrangler, bundleRoot) {
+export function checkArtifact(plan, wrangler, bundleRoot) {
   const manifest = JSON.parse(readFileSync(join(bundleRoot, 'manifest.json'), 'utf8'));
   assert(manifest.repo === plan.repo && manifest.sha === plan.sha, 'The artifact was built for another commit');
   const listed = Object.keys(manifest.files).sort();
@@ -56,7 +56,7 @@ function checkArtifact(plan, wrangler, bundleRoot) {
 
 const workerPath = (plan, worker) => `/accounts/${plan.account_id}/workers/scripts/${worker}`;
 
-const secretTypes = ['secret_text', 'secret_key'];
+export const secretTypes = ['secret_text', 'secret_key'];
 const secretsOf = version => version.resources.bindings.filter(binding => secretTypes.includes(binding.type)).map(binding => binding.name);
 const counted = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
@@ -89,7 +89,7 @@ const newestFirst = history => history.toSorted((a, b) => Date.parse(b.metadata.
 
 // The Worker as it is now: the upload inherits from the latest version, and the
 // active ones are what serves.
-async function currentState(plan, deployment, cloudflare) {
+export async function currentState(plan, deployment, cloudflare) {
   const active = await activeVersions(plan, deployment, cloudflare);
   const listed = await cloudflare(`${workerPath(plan, deployment.worker)}/secrets`);
   assert(Array.isArray(listed), 'Unexpected answer from Cloudflare');
@@ -111,7 +111,7 @@ async function currentState(plan, deployment, cloudflare) {
 }
 
 // One repo cannot take over another's Worker and its secrets by accident.
-function checkOwner(plan, deployment, { owners, folders }, adopt) {
+export function checkOwner(plan, deployment, { owners, folders }, adopt) {
   const other = owners.find(owner => !sameRepo(owner, plan.repo));
   assert(!other, `Worker ${deployment.worker} belongs to ${other}: it was deployed from there`);
   const entry = `${plan.repo}:${deployment.worker}`;
@@ -284,14 +284,24 @@ export async function deploy(plan, wrangler, { bundleRoot, secretsFile, wrangler
     if (await superseded()) return { state: 'superseded' };
     const watched = [plan.folder, ...plan.watch, ...rootBuildFiles, ...bundled];
     const results = [];
-    for (const deployment of plan.deployments) {
+    for (const deployment of plan.infisical_project_slug ? [] : plan.deployments) {
       const result = await compareWithLive(plan, deployment, watched, cloudflare, github);
       if (result.why) console.log(`${deployment.worker}: deploying, ${result.why}`);
       results.push(result);
     }
-    if (results.every(result => result.since)) return { state: 'unchanged', since: results[0].since };
+    if (results.length && results.every(result => result.since)) return { state: 'unchanged', since: results[0].since };
   }
-  const values = secretsFile ? JSON.parse(readFileSync(secretsFile, 'utf8')) : {};
+  let values = secretsFile ? JSON.parse(readFileSync(secretsFile, 'utf8')) : {};
+  // A folder or a staging service takes only what its config requires, so no
+  // other name in the Infisical project arrives by surprise. A required name
+  // Infisical lacks may already be on the Worker; Wrangler checks that.
+  if (secretsFile && (plan.folder || plan.staging)) {
+    const required = plan.deployments.flatMap(deployment => settingsFor(wrangler, deployment.env).secrets?.required ?? []);
+    const all = Object.keys(values).length;
+    values = Object.fromEntries(Object.entries(values).filter(([name]) => required.includes(name)));
+    const ignored = all - Object.keys(values).length;
+    if (ignored > 0) console.log(`${ignored} Infisical value(s) are not in secrets.required and are not sent`);
+  }
   const names = Object.keys(values);
   for (const deployment of plan.deployments) {
     const taken = bindingNames(settingsFor(wrangler, deployment.env));

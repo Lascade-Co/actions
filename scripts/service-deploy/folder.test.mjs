@@ -21,10 +21,9 @@ test('folder and watch are plain relative paths', () => {
   }
 });
 
-test('watch needs a folder, and a folder takes no project slug', () => {
+test('watch needs a folder', () => {
   const { folder, ...rootOnly } = folderPayload();
   assert.throws(() => validatePayload(rootOnly), /watch needs a folder/);
-  assert.throws(() => validatePayload(folderPayload({ project_slug: 'example-slug' })), /project_slug.*folder/);
   assert.equal(validatePayload(folderPayload({ project_slug: '' })).folder, 'example-helper');
   // A root request carries neither.
   assert.equal('folder' in validatePayload({ ...rootOnly, watch: undefined, folder: undefined }), false);
