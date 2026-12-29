@@ -1,7 +1,7 @@
 // Commands of the service deploy workflow. Each job reads the source files at
 // the dispatched commit itself; no configuration travels between jobs.
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assert } from '../vinext/config.mjs';
 import { request } from '../vinext/deploy.mjs';
@@ -11,13 +11,14 @@ import { plan, validatePayload } from './contract.mjs';
 import { deploy } from './deploy.mjs';
 import { parseJsonc } from './jsonc.mjs';
 
-async function fetchSource({ repo, sha }, github) {
+// wrangler.jsonc is the folder's own; package.json is always the repo's.
+async function fetchSource({ repo, sha, folder }, github) {
   const read = async name => {
     const file = await github(`/repos/${repo}/contents/${name}?ref=${sha}`);
     assert(file?.type === 'file' && file.encoding === 'base64' && file.size > 0 && file.size <= 100000, `Missing or oversized source ${name}`);
     return parseJsonc(Buffer.from(file.content, 'base64').toString('utf8'), name);
   };
-  return { pkg: await read('package.json'), wrangler: await read('wrangler.jsonc') };
+  return { pkg: await read('package.json'), wrangler: await read(posix.join(folder ?? '', 'wrangler.jsonc')) };
 }
 
 const readLocal = (root, name) => parseJsonc(readFileSync(join(root, name), 'utf8'), name);
@@ -38,13 +39,14 @@ export async function main(command, env = process.env) {
   } else if (command === 'plan') {
     const result = plan(payload, await fetchSource(source, github));
     describe(result);
-    assert((await github(`/repos/${source.repo}/commits/heads/main`)).sha === source.sha, 'The requested commit is not the head of main');
+    // A folder request for a commit main has left ends as superseded in the deploy job.
+    assert(source.folder || (await github(`/repos/${source.repo}/commits/heads/main`)).sha === source.sha, 'The requested commit is not the head of main');
     output('wrangler_version', result.wrangler_version);
   } else if (command === 'version') {
     // No head check: the deploy command reports a superseded commit itself.
     output('wrangler_version', plan(payload, await fetchSource(source, github)).wrangler_version);
   } else if (command === 'build') {
-    const files = { pkg: readLocal(env.APP_ROOT, 'package.json'), wrangler: readLocal(env.APP_ROOT, 'wrangler.jsonc') };
+    const files = { pkg: readLocal(env.APP_ROOT, 'package.json'), wrangler: readLocal(env.APP_ROOT, posix.join(source.folder ?? '', 'wrangler.jsonc')) };
     const result = plan(payload, files);
     describe(result);
     build(result, files.wrangler, { appRoot: env.APP_ROOT, bundleRoot: env.BUNDLE_ROOT, env });
@@ -59,16 +61,21 @@ export async function main(command, env = process.env) {
     const result = plan(payload, files);
     describe(result);
     const cloudflare = async path => (await request(`https://api.cloudflare.com/client/v4${path}`, env.CLOUDFLARE_API_TOKEN)).result;
-    const { state } = await deploy(result, files.wrangler, {
+    const { state, since = '' } = await deploy(result, files.wrangler, {
       bundleRoot: env.BUNDLE_ROOT, secretsFile: source.project_slug ? env.SECRETS_FILE : undefined,
       wranglerBin: env.WRANGLER_BIN, env, github, cloudflare,
     });
     output('state', state);
-    console.log(state === 'superseded' ? 'A newer commit is on main; nothing was uploaded.' : 'Every Worker is live.');
+    output('since', since);
+    console.log({ superseded: 'A newer commit is on main; nothing was uploaded.', unchanged: `Unchanged since ${since}; nothing was uploaded.` }[state] ?? 'Every Worker is live.');
   } else if (command === 'status') {
     assert(['pending', 'success', 'failure'].includes(env.STATUS_STATE), 'Invalid commit status');
-    const description = env.DEPLOY_STATE === 'superseded' ? 'Superseded by a newer commit' : `Service deploy: ${env.STATUS_STATE}`;
-    await github(`/repos/${source.repo}/statuses/${source.sha}`, { method: 'POST', body: JSON.stringify({ state: env.STATUS_STATE, context: 'service-deploy/production', target_url: env.STATUS_URL, description }) });
+    const description = {
+      superseded: 'Superseded by a newer commit',
+      unchanged: `Unchanged since ${(env.DEPLOY_SINCE ?? '').slice(0, 12)}; not deployed`,
+    }[env.DEPLOY_STATE] ?? `Service deploy: ${env.STATUS_STATE}`;
+    const context = `service-deploy/production${source.folder ? `/${source.folder}` : ''}`;
+    await github(`/repos/${source.repo}/statuses/${source.sha}`, { method: 'POST', body: JSON.stringify({ state: env.STATUS_STATE, context, target_url: env.STATUS_URL, description }) });
   } else {
     throw new Error('Expected preflight, plan, version, build, secrets, deploy or status');
   }

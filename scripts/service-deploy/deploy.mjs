@@ -9,7 +9,7 @@ import { assert } from '../vinext/config.mjs';
 import { run } from '../vinext/build.mjs';
 import { listVersions, newest } from '../vinext/deploy.mjs';
 import { filesUnder, hashFile } from './build.mjs';
-import { bindingKind, bindingNames, configBindings, entryName, settingsFor, uploadConfig } from './contract.mjs';
+import { bindingKind, bindingNames, configBindings, entryName, settingsFor, uploadConfig, uploadMessage } from './contract.mjs';
 
 // Files Wrangler might read as settings have no place among the modules.
 const forbidden = path => path.split('/').some(part => part.startsWith('.') || part.startsWith('wrangler.'));
@@ -50,6 +50,8 @@ function checkArtifact(plan, wrangler, bundleRoot) {
     const entry = entryName(settingsFor(wrangler, deployment.env).main);
     assert(listed.includes(`${index}/bundle/${entry}`), `The artifact is missing ${entry}`);
   });
+  // Repo files the build used; they only ever add to what counts as changed.
+  return Array.isArray(manifest.bundled) ? manifest.bundled.filter(path => typeof path === 'string') : [];
 }
 
 const workerPath = (plan, worker) => `/accounts/${plan.account_id}/workers/scripts/${worker}`;
@@ -82,6 +84,8 @@ async function schedulesOf(plan, deployment, cloudflare) {
 const repoOf = version => /^(Lascade-Co\/[A-Za-z0-9_.-]+)@[a-f0-9]{7,40}\b/i.exec(version.annotations?.['workers/message'] ?? '')?.[1];
 const sameRepo = (left, right) => left?.toLowerCase() === right.toLowerCase();
 const ownerSearch = 100;
+const folderOf = version => / folder=(\S+)/.exec(version.annotations?.['workers/message'] ?? '')?.[1] ?? '';
+const newestFirst = history => history.toSorted((a, b) => Date.parse(b.metadata.created_on) - Date.parse(a.metadata.created_on));
 
 // The Worker as it is now: the upload inherits from the latest version, and the
 // active ones are what serves.
@@ -93,24 +97,32 @@ async function currentState(plan, deployment, cloudflare) {
   const latest = newest(history);
   const ids = [...new Set([latest?.id, ...active.map(version => version.version_id)].filter(Boolean))];
   const versions = await Promise.all(ids.map(id => versionDetail(plan, deployment, id, cloudflare)));
-  const recent = history.toSorted((a, b) => Date.parse(b.metadata.created_on) - Date.parse(a.metadata.created_on)).slice(0, ownerSearch);
+  const recent = newestFirst(history).slice(0, ownerSearch);
   // The newest repo named in the history, past any secret changes, and every
   // repo the latest and active versions name.
-  const owners = [repoOf(recent.find(repoOf) ?? {}), ...history.filter(version => ids.includes(version.id)).map(repoOf)].filter(Boolean);
+  const named = [recent.find(repoOf), ...history.filter(version => ids.includes(version.id))].filter(version => version && repoOf(version));
+  const owners = named.map(repoOf);
+  const folders = named.filter(version => sameRepo(repoOf(version), plan.repo)).map(folderOf);
   const own = recent.find(version => sameRepo(repoOf(version), plan.repo));
   const uploaded = own && await versionDetail(plan, deployment, own.id, cloudflare);
   const service = await cloudflare(`/accounts/${plan.account_id}/workers/services/${deployment.worker}`);
   const deployedFrom = service?.default_environment?.script?.last_deployed_from;
-  return { active, versions, latest: versions[0], owners, uploaded, deployedFrom, listed: listed.map(secret => secret.name), schedules: await schedulesOf(plan, deployment, cloudflare) };
+  return { active, versions, latest: versions[0], owners, folders, uploaded, deployedFrom, listed: listed.map(secret => secret.name), schedules: await schedulesOf(plan, deployment, cloudflare) };
 }
 
 // One repo cannot take over another's Worker and its secrets by accident.
-function checkOwner(plan, deployment, { owners }, adopt) {
+function checkOwner(plan, deployment, { owners, folders }, adopt) {
   const other = owners.find(owner => !sameRepo(owner, plan.repo));
   assert(!other, `Worker ${deployment.worker} belongs to ${other}: it was deployed from there`);
-  if (owners.length || deployment.worker === plan.repo.split('/')[1]) return;
   const entry = `${plan.repo}:${deployment.worker}`;
-  assert((adopt ?? '').split(/\s+/).includes(entry),
+  const adopted = (adopt ?? '').split(/\s+/).includes(entry);
+  // Within one repo, a mistaken name in a config must not replace another of its Workers.
+  const from = folder => (folder ? `folder ${folder}` : 'the repo root');
+  const elsewhere = folders.find(folder => folder !== (plan.folder ?? ''));
+  assert(elsewhere === undefined || adopted,
+    `Worker ${deployment.worker} was last deployed from ${from(elsewhere)} of this repo, not from ${from(plan.folder)}. To move it, an admin adds ${entry} to the actions variable SERVICE_ADOPT`);
+  if (owners.length || deployment.worker === plan.repo.split('/')[1]) return;
+  assert(adopted,
     `Worker ${deployment.worker} has no deploy from a repo yet. If it belongs here, an admin adds ${entry} to the actions variable SERVICE_ADOPT (production environment; entries are separated by spaces), then re-runs this. The entry can go after the first deploy`);
 }
 
@@ -212,10 +224,63 @@ async function confirm(plan, deployment, tag, secrets, cloudflare, pause) {
   }
 }
 
+// Files at the repo root that change what a folder's bundle holds.
+const rootBuildFiles = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.json'];
+// GitHub lists at most this many files in a comparison.
+const comparisonLimit = 300;
+
+// The commit whose code is serving: from the serving version, back over secret
+// changes only, since anything else put there by hand is unknown code.
+async function servingCommit(plan, deployment, cloudflare) {
+  const active = await activeVersions(plan, deployment, cloudflare);
+  if (active.length !== 1 || active[0].percentage !== 100) return undefined;
+  const history = newestFirst(await listVersions(cloudflare, workerPath(plan, deployment.worker)));
+  const from = history.findIndex(version => version.id === active[0].version_id);
+  if (from < 0) return undefined;
+  for (const version of history.slice(from, from + ownerSearch)) {
+    if (repoOf(version)) {
+      return sameRepo(repoOf(version), plan.repo) && folderOf(version) === plan.folder
+        ? /@([a-f0-9]{7,40})/i.exec(version.annotations['workers/message'])[1] : undefined;
+    }
+    if (version.annotations?.['workers/triggered_by'] !== 'secret') return undefined;
+  }
+  return undefined;
+}
+
+// The serving commit when a folder's Worker needs no deploy. Every doubt, a
+// failed request included, answers undefined, which deploys.
+async function unchangedSince(plan, deployment, watched, cloudflare, github) {
+  try {
+    const commit = await servingCommit(plan, deployment, cloudflare);
+    if (!commit) return undefined;
+    if (deployment.crons !== null && !isDeepStrictEqual((await schedulesOf(plan, deployment, cloudflare)).sort(), [...deployment.crons].sort())) return undefined;
+    // An upload that went live can still have failed afterwards.
+    const statuses = await github(`/repos/${plan.repo}/statuses/${commit}?per_page=100`);
+    if (statuses.find(status => status.context === `service-deploy/production/${plan.folder}`)?.state !== 'success') return undefined;
+    const { status, files } = await github(`/repos/${plan.repo}/compare/${commit}...${plan.sha}`);
+    // Anything but a straight line forward would hide changes.
+    if (!['ahead', 'identical'].includes(status) || !Array.isArray(files) || files.length >= comparisonLimit) return undefined;
+    const matters = name => typeof name === 'string' && watched.some(path => name === path || name.startsWith(`${path}/`));
+    return files.some(file => matters(file.filename) || matters(file.previous_filename)) ? undefined : commit;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function deploy(plan, wrangler, { bundleRoot, secretsFile, wranglerBin, env = process.env, execute = run, github, cloudflare, pause = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   // Every refusal comes before the first upload.
   assert(plan.account_id === env.CLOUDFLARE_ACCOUNT_ID, 'account_id in wrangler.jsonc is not the account this runner deploys to');
-  checkArtifact(plan, wrangler, bundleRoot);
+  const bundled = checkArtifact(plan, wrangler, bundleRoot);
+  const superseded = async () => (await github(`/repos/${plan.repo}/commits/heads/main`)).sha !== plan.sha;
+  // A folder is asked for after another deploy, so main may have moved on: the
+  // newer commit gets its own request. Then skip what has not changed.
+  if (plan.folder) {
+    if (await superseded()) return { state: 'superseded' };
+    const watched = [plan.folder, ...plan.watch, ...rootBuildFiles, ...bundled];
+    const commits = [];
+    for (const deployment of plan.deployments) commits.push(await unchangedSince(plan, deployment, watched, cloudflare, github));
+    if (commits.every(Boolean)) return { state: 'unchanged', since: commits[0] };
+  }
   const values = secretsFile ? JSON.parse(readFileSync(secretsFile, 'utf8')) : {};
   const names = Object.keys(values);
   for (const deployment of plan.deployments) {
@@ -234,7 +299,7 @@ export async function deploy(plan, wrangler, { bundleRoot, secretsFile, wrangler
     }
     secretsBefore.push(checkWorker(plan, wrangler, deployment, state, env.SERVICE_ADOPT));
   }
-  if ((await github(`/repos/${plan.repo}/commits/heads/main`)).sha !== plan.sha) return { state: 'superseded' };
+  if (await superseded()) return { state: 'superseded' };
 
   const results = {};
   const work = mkdtempSync(join(tmpdir(), 'service-deploy-'));
@@ -266,7 +331,7 @@ export async function deploy(plan, wrangler, { bundleRoot, secretsFile, wrangler
         writeFileSync(join(directory, 'wrangler.json'), JSON.stringify(config));
         // --strict: stop instead of overriding changes made outside Wrangler.
         execute(process.execPath, [wranglerBin, 'deploy', '--config', 'wrangler.json', '--no-bundle', '--strict', '--tag', tag,
-          '--message', `${plan.repo}@${plan.sha}`, ...(secretsPath ? ['--secrets-file', secretsPath] : [])], { cwd: directory, env: childEnv });
+          '--message', uploadMessage(plan), ...(secretsPath ? ['--secrets-file', secretsPath] : [])], { cwd: directory, env: childEnv });
         ran = true;
         await confirm(plan, deployment, tag, [...new Set([...secretsBefore[index], ...names])], cloudflare, pause);
         results[deployment.worker] = 'Live';

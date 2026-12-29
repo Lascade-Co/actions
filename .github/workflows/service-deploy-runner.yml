@@ -1,5 +1,5 @@
 name: Service Deploy
-run-name: "${{ github.event.client_payload.repo }} · Service deploy"
+run-name: "${{ github.event.client_payload.repo }} · Service deploy${{ github.event.client_payload.folder && format(' · {0}', github.event.client_payload.folder) || '' }}"
 
 on:
   repository_dispatch:
@@ -196,6 +196,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       state: ${{ steps.deploy.outputs.state }}
+      since: ${{ steps.deploy.outputs.since }}
     # One upload at a time. A run may upload several Workers and a job has one
     # group, so all service deploys share it.
     concurrency:
@@ -243,6 +244,8 @@ jobs:
           owner: ${{ steps.preflight.outputs.owner }}
           repositories: ${{ steps.preflight.outputs.repo_name }}
           permission-contents: read
+          # Folders only: did the deploy of the commit now serving succeed?
+          permission-statuses: ${{ github.event.client_payload.folder && 'read' || '' }}
 
       - name: Read the pinned Wrangler version
         id: version
@@ -359,6 +362,7 @@ jobs:
           GH_TOKEN: ${{ steps.status-token.outputs.token }}
           STATUS_STATE: ${{ needs.deploy.result == 'success' && 'success' || 'failure' }}
           DEPLOY_STATE: ${{ needs.deploy.outputs.state }}
+          DEPLOY_SINCE: ${{ needs.deploy.outputs.since }}
           STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
         run: node control/scripts/service-deploy/cli.mjs status
 

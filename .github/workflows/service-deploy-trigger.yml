@@ -8,6 +8,18 @@ on:
         required: false
         default: ''
         type: string
+      folder:
+        description: >-
+          Deploy the Worker of this subfolder, and only when it changed. Empty
+          deploys the repo root.
+        required: false
+        default: ''
+        type: string
+      watch:
+        description: With folder, more paths that count as a change, one per line
+        required: false
+        default: ''
+        type: string
     secrets:
       central_dispatch_token:
         required: true
@@ -17,13 +29,22 @@ permissions:
 
 jobs:
   dispatch:
+    # A folder may also follow a commit status, such as another deploy's success.
     if: >-
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+      (inputs.folder && github.event_name == 'status' && github.event.state == 'success')) &&
       github.ref == 'refs/heads/main' && !github.event.deleted
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Refuse a project slug with a folder
+        if: ${{ inputs.folder && inputs.project_slug }}
+        run: |
+          echo "project_slug is not allowed with a folder" >&2
+          exit 1
+
       - name: Request deployment of this exact commit
+        if: ${{ !inputs.folder }}
         uses: peter-evans/repository-dispatch@v4
         with:
           token: ${{ secrets.central_dispatch_token }}
@@ -35,4 +56,21 @@ jobs:
               "sha": ${{ toJSON(github.sha) }},
               "source_run_url": ${{ toJSON(format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id)) }},
               "project_slug": ${{ toJSON(inputs.project_slug) }}
+            }
+
+      # On a status event github.sha is main's head, not the commit reported on.
+      - name: Request deployment of one folder at this commit
+        if: ${{ inputs.folder }}
+        uses: peter-evans/repository-dispatch@v4
+        with:
+          token: ${{ secrets.central_dispatch_token }}
+          repository: Lascade-Co/actions
+          event-type: service-deploy
+          client-payload: >-
+            {
+              "repo": ${{ toJSON(github.repository) }},
+              "sha": ${{ toJSON(github.event_name == 'status' && github.event.sha || github.sha) }},
+              "source_run_url": ${{ toJSON(format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id)) }},
+              "folder": ${{ toJSON(inputs.folder) }},
+              "watch": ${{ toJSON(inputs.watch) }}
             }

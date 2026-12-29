@@ -78,6 +78,64 @@ jobs:
       check_deploy: true
 ```
 
+## Workers in subfolders
+
+A repo can keep more Workers in folders beside its main one. Each is asked for by
+name, deploys only when it has changed, and has its own commit status,
+`service-deploy/production/<folder>`. Here a site asks for `example-helper` once
+its own deploy reports success:
+
+```yaml
+name: Deploy helpers
+on:
+  status:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  example-helper:
+    if: github.event_name == 'workflow_dispatch' || (github.event.context == 'vinext/production' && github.event.state == 'success')
+    uses: Lascade-Co/actions/.github/workflows/service-deploy-trigger.yml@main
+    with:
+      folder: example-helper
+      watch: shared
+    secrets:
+      central_dispatch_token: ${{ secrets.CENTRAL_DISPATCH_TOKEN }}
+```
+
+- `folder` and `watch` are relative paths without dot folders; `watch` takes one
+  per line. A watched path must exist.
+- `wrangler.jsonc` is the folder's. `package.json`, the lockfile, `check:deploy`
+  and Wrangler are the repo's. `main` is relative to the folder, and imports may
+  reach the rest of the repo.
+- A config with a top-level `main` and `env.production` deploys `env.production`
+  only; its `name` is the Worker. The top level is for local work, and only its
+  inheritable settings and `main` carry over.
+- `project_slug` and `assets` are refused with a folder.
+- The upload message is `<repo>@<sha> folder=<folder>`. A Worker last deployed
+  from the root or another folder is refused, so a wrong `name` cannot replace
+  another Worker of the repo. To move one, an admin adds it to `SERVICE_ADOPT`.
+  A by-hand deploy must pass the same message.
+- A request for a commit that `main` has left ends as superseded: the newer
+  commit is asked for on its own.
+
+### When a folder is skipped
+
+The run ends as `Unchanged since <commit>; not deployed` and does not touch the
+Worker only when all of this holds:
+
+- the serving version, or one before it past secret changes only, names a commit
+  of this repo and folder;
+- that commit's deploy of the folder reported success;
+- the schedules match the config;
+- `main` is ahead of that commit, GitHub lists fewer than 300 changed files, and
+  none is in `folder`, `watch`, a file the build bundled, or the root's
+  `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml` or `tsconfig.json`.
+
+Anything else, a failed request included, deploys. Folder deploys take turns with
+all other service deploys; none is cancelled. The build and `check:deploy` run
+even when the Worker is then skipped.
+
 ## What the config may hold
 
 Anything else is refused by name.
