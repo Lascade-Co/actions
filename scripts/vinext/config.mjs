@@ -163,7 +163,8 @@ export const stagingChoice = (sha, number = 0) => `${number}-${sha}`;
 export function applyStagingChoice(payload, choice) {
   const [, number, sha] = /^(0|[1-9][0-9]{0,6})-([a-f0-9]{40})$/.exec(choice ?? '') ?? [];
   assert(dispatchTarget(payload) === 'shared' && sha, 'It was not decided what the shared staging Preview shows');
-  return { ...payload, sha, ...(number === '0' ? {} : { shown_pr: Number(number) }) };
+  const { shown_pr: _requested, ...request } = payload;
+  return { ...request, sha, ...(number === '0' ? {} : { shown_pr: Number(number) }) };
 }
 
 // The Wrangler/Infisical environment a target is built from. A PR Preview is

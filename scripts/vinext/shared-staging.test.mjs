@@ -96,6 +96,8 @@ test('staging is only for a pull request or main, and the choice is the runner\'
   }
   assert.deepEqual(applyStagingChoice(refresh, stagingChoice(mainSha)), { ...refresh, sha: mainSha });
   assert.deepEqual(applyStagingChoice(refresh, stagingChoice(sha, 42)), { ...refresh, sha, shown_pr: 42 });
+  // A pull request number in the request itself counts for nothing.
+  assert.deepEqual(applyStagingChoice({ ...refresh, shown_pr: 7 }, stagingChoice(mainSha)), { ...refresh, sha: mainSha });
   for (const bad of [undefined, '', '0', `x-${sha}`, `0-${sha}0`]) assert.throws(() => applyStagingChoice(refresh, bad), /not decided/);
   assert.throws(() => applyStagingChoice(prPayload, stagingChoice(sha)), /not decided/);
 });
