@@ -67,11 +67,22 @@ class OwnMacTests(unittest.TestCase):
             self.assertEqual(own['if'], OWN_MAC)
             self.assertEqual(hosted['with']['xcode-version'], '26.6')
             self.assertIn("grep -Fx 'Xcode 27.1'", own['run'])
-            # SwiftPM bundles built by one Xcode must not be an exact hit for the other.
-            self.assertEqual(steps['Compute SwiftPM cache key']['env']['XCODE'],
-                             "${{ needs.prepare.outputs.own_mac == 'true' && '27-1' || '26-6' }}")
             # control.py local-properties fails without ANDROID_HOME.
             self.assertLess(names.index(own['name']), names.index('Render local.properties without shell evaluation'))
+
+    def test_our_own_mac_never_shares_swiftpm_bundles(self):
+        # SwiftPM saves absolute paths: /Users/runner bundles failed with "no XCFramework found" there.
+        for name, modes in (('kmp-build-debug.yml', 2), ('kmp-build-release.yml', 2), ('amper-debug.yml', 1), ('amper-release.yml', 2)):
+            steps = yaml.safe_load((ROOT / '.github/workflows' / name).read_text())['jobs']['ios-build']['steps']
+            swiftpm = [s for s in steps if 'SourcePackages' in str((s.get('with') or {}).get('paths'))]
+            with self.subTest(workflow=name):
+                self.assertEqual(len(swiftpm), modes)
+                for step in swiftpm:
+                    if name == 'amper-release.yml' and step['with']['mode'] == 'publish':
+                        # Skipped through the secret scan, which never runs there (scripts/amper/test_release.py).
+                        self.assertIn("steps.cache-scan.outcome == 'success'", step['if'])
+                    else:
+                        self.assertIn("needs.prepare.outputs.own_mac != 'true'", step['if'])
 
     def test_our_own_mac_keeps_no_source_or_secrets(self):
         for _, _, steps, names in self.each():

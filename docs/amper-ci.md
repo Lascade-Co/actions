@@ -159,7 +159,8 @@ Unlike a GitHub runner, this Mac is not wiped between jobs: code from one build 
 next job's secrets, including the CI App key. The build also uploads dSYMs to
 Crashlytics (Google) from the Mac's own network. So add `"own_mac": true` for an app only
 after approving both points for it. Store releases build there too, so debug PR builds share a machine with the production
-signing keys. For the same reason `amper-release` restores GHCR bundles there but never publishes them.
+signing keys. For the same reason `amper-release` restores GHCR bundles there but never publishes them. No workflow restores
+or publishes a SwiftPM bundle there: SwiftPM saves absolute paths, which differ from GitHub's Macs.
 
 **No secrets after PR code.** In `android` and `ios-build`, nothing after the first `./kotlin` or `xcodebuild` step
 uses `secrets.*` (only `github.token` and earlier step outputs): minting an App token there would hand

@@ -533,7 +533,9 @@ jobs:
           token: ${{ github.token }}
         id: konan-cache
       # Resolve and archive share -derivedDataPath, so SwiftPM checkouts live in one known directory.
+      # Not on our own Mac: SwiftPM saves absolute paths, so a bundle from GitHub's Macs breaks there, and the reverse.
       - name: Restore swiftpm OCI bundle
+        if: ${{ needs.prepare.outputs.own_mac != 'true' }}
         uses: ./control/actions/gh-bundle-cache
         with:
           mode: restore
