@@ -385,15 +385,6 @@ jobs:
             echo "Selected Xcode ${v}"
           fi
 
-      - name: Capture Xcode version
-        id: xcode-version
-        shell: "seal-bash {0}"
-        run: |
-          version="$(xcodebuild -version | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g; s/ $//')"
-          key="$(printf '%s' "$version" | shasum -a 256 | cut -d' ' -f1)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "cache-key=$key" >> "$GITHUB_OUTPUT"
-
       - name: Fetch build secrets from Infisical (prod)
         uses: Infisical/secrets-action@v1.0.15
         with:
@@ -567,7 +558,7 @@ jobs:
       # IDEGroup/DependencyPackagesGroup (esim app, from 2026-11-12).
       - name: Resolve SPM dependencies
         run: |
-          # Drop the Pods tree restored from an older Podfile.lock cache key.
+          # Start CocoaPods from nothing, not from a Pods tree left in the checkout.
           rm -rf ios/Pods ios/.symlinks
           flutter build ios --config-only --release --no-codesign ${{ steps.build-mode.outputs.dart_define_args }}
           xcodebuild -resolvePackageDependencies \

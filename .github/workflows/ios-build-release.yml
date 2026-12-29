@@ -80,15 +80,6 @@ jobs:
           APP_NAME=$(grep -m1 'PRODUCT_NAME' *.xcodeproj/project.pbxproj | sed 's/.*= //;s/;//;s/"//g;s/ //g' || echo "TravelRoute")
           echo "app_name=$APP_NAME" >> "$GITHUB_OUTPUT"
 
-      - name: Capture Xcode version
-        id: xcode-version
-        shell: "seal-bash {0}"
-        run: |
-          version="$(xcodebuild -version | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g; s/ $//')"
-          key="$(printf '%s' "$version" | shasum -a 256 | cut -d' ' -f1)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "cache-key=$key"   >> "$GITHUB_OUTPUT"
-
       - name: Fetch build secrets from Infisical
         uses: Infisical/secrets-action@v1.0.15
         with:

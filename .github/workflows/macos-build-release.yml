@@ -41,7 +41,8 @@ defaults:
 
 jobs:
   release:
-    runs-on: ${{ github.event.client_payload.runner || 'macos-latest' }}
+    # Only these labels: a runner that is kept between jobs must not be reachable from a request.
+    runs-on: ${{ contains(fromJSON('["macos-latest","xcode-27"]'), github.event.client_payload.runner) && github.event.client_payload.runner || 'macos-latest' }}
     environment: production
     timeout-minutes: 60
     steps:
@@ -52,6 +53,12 @@ jobs:
           curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/seal-install.tmp" "$u"
           test -s "$RUNNER_TEMP/seal-install.tmp" && mv "$RUNNER_TEMP/seal-install.tmp" "$RUNNER_TEMP/seal-install.sh"
           SEAL_REF="${{ github.workflow_sha }}" bash "$RUNNER_TEMP/seal-install.sh"
+
+      - name: Refuse an unlisted runner
+        if: ${{ github.event.client_payload.runner && !contains(fromJSON('["macos-latest","xcode-27"]'), github.event.client_payload.runner) }}
+        run: |
+          echo "::error::client_payload.runner may only be macos-latest or xcode-27"
+          exit 1
 
       - name: Extract owner/repo
         id: repo

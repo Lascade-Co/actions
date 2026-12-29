@@ -115,7 +115,8 @@ class RunnerContractTests(unittest.TestCase):
 
     def test_mac_jobs_use_macos_latest_unless_they_need_xcode_27(self):
         for name, job in self.jobs():
-            runner = str(job.get('runs-on'))
+            # The labels a request may choose from are not a job's own need for a runner.
+            runner = re.sub(r"fromJSON\('[^']*'\)", '', str(job.get('runs-on')))
             with self.subTest(job=name):
                 self.assertNotRegex(runner, r'macos-\d')
                 if 'xcode-27' in runner:
