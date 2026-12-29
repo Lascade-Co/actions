@@ -134,6 +134,11 @@ export function validateDispatch(payload) {
   }
   // pr_action exists only on PR dispatches; `closed` routes to Preview cleanup.
   if (Object.hasOwn(payload, 'pr_action')) assert(pullRequest && pullRequestActions.includes(payload.pr_action), 'Invalid pr_action');
+  // `staging`: also show this pull request on the shared staging Preview or,
+  // without one, bring that Preview up to date from main.
+  if (Object.hasOwn(payload, 'staging')) assert(payload.staging === true && (pullRequest || payload.branch === 'main'), 'staging must be true, for a pull request or main');
+  // Only the runner's own choice (applyStagingChoice) sets shown_pr.
+  if (Object.hasOwn(payload, 'shown_pr')) assert(payload.staging === true && !pullRequest && Number.isInteger(payload.shown_pr) && payload.shown_pr >= 1 && payload.shown_pr <= 9999999, 'Invalid shown_pr');
   assert(/^[a-f0-9]{40}$/.test(payload.sha), 'An exact 40-character commit SHA is required');
   assert(typeof payload.source_run_url === 'string' && payload.source_run_url.startsWith(`https://github.com/${payload.repo}/actions/runs/`) && /^\d+$/.test(payload.source_run_url.split('/').at(-1)), 'Invalid source run URL');
   const project_slug = normalizeProjectSlug(payload.project_slug);
@@ -143,7 +148,7 @@ export function validateDispatch(payload) {
 
 export function dispatchTarget(payload) {
   const { pr_number } = validateDispatch(payload);
-  return pr_number !== undefined ? 'pr' : payload.branch === 'main' ? 'production' : 'staging';
+  return pr_number !== undefined ? 'pr' : payload.staging ? 'shared' : payload.branch === 'main' ? 'production' : 'staging';
 }
 
 // A closed PR only deletes its Preview; every other dispatch builds and deploys.
@@ -152,14 +157,25 @@ export function dispatchRoute(payload) {
   return pr_number !== undefined && payload.pr_action === 'closed' ? 'cleanup' : 'deploy';
 }
 
+// What the shared staging Preview is to show, chosen once per run and handed to
+// its later jobs as <pull request number, or 0 for main>-<commit>.
+export const stagingChoice = (sha, number = 0) => `${number}-${sha}`;
+export function applyStagingChoice(payload, choice) {
+  const [, number, sha] = /^(0|[1-9][0-9]{0,6})-([a-f0-9]{40})$/.exec(choice ?? '') ?? [];
+  assert(dispatchTarget(payload) === 'shared' && sha, 'It was not decided what the shared staging Preview shows');
+  const { shown_pr: _requested, ...request } = payload;
+  return { ...request, sha, ...(number === '0' ? {} : { shown_pr: Number(number) }) };
+}
+
 // The Wrangler/Infisical environment a target is built from. A PR Preview is
 // built exactly like staging; only its Preview name and freshness check differ.
-export const sourceEnvironment = target => target === 'pr' ? 'staging' : target;
+// So is `shared`, the shared staging Preview, whether it shows a PR or main.
+export const sourceEnvironment = target => target === 'pr' || target === 'shared' ? 'staging' : target;
 
 export function statusPlan(payload) {
   const { pr_number } = validateDispatch(payload);
   const target = dispatchTarget(payload);
-  return { repo: payload.repo, sha: payload.sha, target, ...(target === 'pr' ? { pr_number } : {}) };
+  return { repo: payload.repo, sha: payload.sha, target, ...(target === 'pr' ? { pr_number } : {}), ...(payload.shown_pr ? { shown_pr: payload.shown_pr } : {}) };
 }
 
 export function prepare(payload, project) {
@@ -170,11 +186,12 @@ export function prepare(payload, project) {
   assert(/^[0-9]+(?:\.[0-9]+){0,2}$/.test(project.node_version) && Number(project.node_version.split('.')[0]) >= 22, 'Vinext requires Node 22 or newer');
   assert(/^[0-9]+\.[0-9]+\.[0-9]+$/.test(project.wrangler_version), 'Pin an exact Wrangler version');
   assert(['alias', 'native'].includes(project.preview_mode ?? 'alias'), 'Unsupported Preview mode');
-  assert(target !== 'pr' || project.preview_mode === 'native', 'PR Previews require a native previews block in the source Wrangler configuration');
+  assert(!['pr', 'shared'].includes(target) || project.preview_mode === 'native', 'PR Previews require a native previews block in the source Wrangler configuration');
   if (project.preview_mode === 'native') {
     const [major, minor] = project.wrangler_version.split('.').map(Number);
     assert(major > 4 || (major === 4 && minor >= 135), 'Native Previews require Wrangler 4.135.0 or later');
     if (target === 'pr') assert(project.preview_name === `pr-${pr_number}`, 'PR Preview must use the pr-<number> name');
+    else if (target === 'shared') assert(project.preview_name === 'staging', 'The shared Preview must use the staging name');
     else assert(project.preview_name === 'stg', 'Dev Preview must use the stg name');
     assert(project.preview_config && typeof project.preview_config === 'object' && !Array.isArray(project.preview_config), 'Missing source Preview configuration');
   }
@@ -211,11 +228,12 @@ export function prepare(payload, project) {
   assertNoInfisicalValues(project, slug);
   const environment = project.environments[environmentName];
   // An unmerged PR's SQL must never run against a shared (or production) D1 database.
-  if (target === 'pr') {
+  // The shared Preview takes turns showing PRs and main, so it applies none either.
+  if (target === 'pr' || target === 'shared') {
     const databases = environment.bindings.d1_databases;
     assert(databases === undefined || (Array.isArray(databases) && databases.every(database => database?.migrations_dir === undefined)), 'PR Previews cannot apply D1 migrations');
   }
-  return { repo: payload.repo, branch: payload.branch, sha: payload.sha, source_run_url: payload.source_run_url, owner, repo_name, project, target, ...(target === 'pr' ? { pr_number } : {}), infisical_project_slug: slug, infisical_env: environment.infisical_env, infisical_path: environment.infisical_path };
+  return { repo: payload.repo, branch: payload.branch, sha: payload.sha, source_run_url: payload.source_run_url, owner, repo_name, project, target, ...(target === 'pr' ? { pr_number, ...(payload.staging ? { staging: true } : {}) } : {}), ...(payload.shown_pr ? { shown_pr: payload.shown_pr } : {}), infisical_project_slug: slug, infisical_env: environment.infisical_env, infisical_path: environment.infisical_path };
 }
 
 const empty = value => value == null || (Array.isArray(value) ? value.length === 0 : typeof value === 'object' && Object.values(value).every(empty));

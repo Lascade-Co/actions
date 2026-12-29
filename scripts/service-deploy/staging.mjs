@@ -7,47 +7,14 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { assert } from '../vinext/config.mjs';
 import { run } from '../vinext/build.mjs';
+import { address, hasStaleSecrets, isOutrun, isShowable, notFound, orNull, previewName, previewPath, pullOf, readPreview, runTag, showablePulls, shownMessage } from '../vinext/shared-preview.mjs';
 import { bindingNames, previewConfig, previewsBeyond, settingsFor, targetsOf } from './contract.mjs';
 import { checkArtifact, checkOwner, currentState, secretTypes } from './deploy.mjs';
 
-// The name is part of the address: staging.<production address>.
-export const previewName = 'staging';
-
-const notFound = error => /^API request failed \(404\)/.test(error.message);
-const orNull = promise => promise.catch(error => {
-  if (notFound(error)) return null;
-  throw error;
-});
-const previewPath = ({ account_id, worker }) => `/accounts/${account_id}/workers/workers/${worker}/previews/${previewName}`;
+export { isShowable, previewName, pullOf };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-// An open, ready pull request of this repo into main, at `sha` when given.
-export const isShowable = (pull, repo, sha) => pull?.state === 'open' && pull.draft === false &&
-  pull.head?.repo?.full_name === repo && pull.base?.repo?.full_name === repo && pull.base.ref === 'main' &&
-  (sha === undefined || pull.head.sha === sha);
-export const pullOf = (repo, number, github) => github(`/repos/${repo}/pulls/${number}`);
-
-export async function nextPull(repo, closed, github) {
-  const pulls = await github(`/repos/${repo}/pulls?state=open&base=main&sort=updated&direction=desc&per_page=100`);
-  assert(Array.isArray(pulls), 'Unexpected list of pull requests');
-  // Dependabot's runs get no dispatch secret, so they are never shown.
-  return pulls.find(pull => pull.number !== closed && pull.user?.login !== 'dependabot[bot]' && isShowable(pull, repo));
-}
-
-// What the Preview shows. Cloudflare saying "not found" is the only answer that
-// means "nothing"; anything that cannot be understood stops the run, so that it
-// neither replaces nor deletes what it cannot place.
-async function readPreview(info, cloudflare) {
-  const preview = await orNull(cloudflare(previewPath(info)));
-  if (!preview) return { preview: null };
-  const latest = await orNull(cloudflare(`${previewPath(info)}/deployments/latest`));
-  if (!latest) return { preview, latest: null };
-  const [, repo, number] = /^(Lascade-Co\/[A-Za-z0-9_.-]+)#(\d{1,7})@[a-f0-9]{40}$/.exec(latest.annotations?.['workers/message'] ?? '') ?? [];
-  const [, runId] = /^run-(\d+)-/.exec(latest.annotations?.['workers/tag'] ?? '') ?? [];
-  assert(repo?.toLowerCase() === info.repo.toLowerCase() && runId,
-    `The staging Preview of ${info.worker} does not say which pull request it shows, so it is left alone. If it is not needed, delete it: wrangler preview delete --name ${previewName} --worker-name ${info.worker}`);
-  return { preview, latest, shown: { number: Number(number), run: Number(runId) } };
-}
+export const nextPull = async (repo, closed, github) => (await showablePulls(repo, github)).find(pull => pull.number !== closed);
 
 const wranglerEnv = (info, env) => ({
   PATH: env.PATH, HOME: env.HOME, CLOUDFLARE_API_TOKEN: env.CLOUDFLARE_API_TOKEN,
@@ -102,12 +69,6 @@ async function productionSnapshot(info, cloudflare) {
   const path = `/accounts/${info.account_id}/workers/scripts/${info.worker}`;
   const [{ deployments }, secrets, { schedules }] = await Promise.all([`${path}/deployments`, `${path}/secrets`, `${path}/schedules`].map(url => cloudflare(url)));
   return { deployments, secrets: secrets.map(secret => secret.name).sort(), schedules: schedules.map(schedule => schedule.cron).sort() };
-}
-
-// The address Cloudflare gave, if it is a plain one that is safe to print.
-function address(urls) {
-  return (urls ?? []).map(url => (/^[a-z]+:\/\//i.test(url) ? url : `https://${url}`))
-    .find(url => /^https:\/\/staging\.[a-z0-9.-]+\/?$/.test(url))?.replace(/\/$/, '');
 }
 
 // Shows pull request `plan.pr_number` at `plan.sha` on the Preview. `base` is
@@ -177,16 +138,14 @@ async function showOnStaging(plan, wrangler, { bundleRoot, secretsFile, base, re
   if (replaces) {
     if (!preview) return { state: 'absent' };
     if (shown?.number !== replaces) return { state: 'kept', ...(shown ? { shown: shown.number } : {}) };
-  } else if (shown && shown.number !== plan.pr_number && shown.run > runId) {
-    // A newer run put another pull request there, which still stands.
-    if ((await pullOf(plan.repo, shown.number, github)).state === 'open') return { state: 'superseded', shown: shown.number };
+  } else if (await isOutrun(shown, { repo: plan.repo, number: plan.pr_number, runId, github })) {
+    return { state: 'superseded', shown: shown.number };
   }
   // The last look, before anything is deleted or uploaded.
   if (!await current()) return replaces ? close() : { state: 'superseded' };
   // Wrangler keeps a Preview's earlier secrets. Any we would not send now goes
   // with the Preview, which holds nothing that cannot be made again.
-  const stale = Object.entries(latest?.env ?? {}).some(([name, binding]) => secretTypes.includes(binding?.type) && !required.includes(name));
-  if (stale) await deletePreview(info, { ...options, env, cloudflare, pause });
+  if (hasStaleSecrets(latest, required)) await deletePreview(info, { ...options, env, cloudflare, pause });
 
   const before = await productionSnapshot(info, cloudflare);
   const work = mkdtempSync(join(tmpdir(), 'service-preview-'));
@@ -197,9 +156,9 @@ async function showOnStaging(plan, wrangler, { bundleRoot, secretsFile, base, re
     writeFileSync(join(directory, 'wrangler.json'), JSON.stringify(previewConfig(wrangler, deployment)));
     const secretsPath = join(work, 'secrets.json');
     writeFileSync(secretsPath, JSON.stringify(chosen), { mode: 0o600 });
-    const tag = `run-${runId}-${randomUUID().slice(0, 8)}`;
+    const tag = runTag(runId, randomUUID());
     execute(process.execPath, [wranglerBin, 'preview', '--name', previewName, '--config', 'wrangler.json', '--json', '--ignore-base-config',
-      '--tag', tag, '--message', `${plan.repo}#${plan.pr_number}@${plan.sha}`, ...(required.length ? ['--secrets-file', secretsPath] : [])],
+      '--tag', tag, '--message', shownMessage(plan.repo, plan.sha, plan.pr_number), ...(required.length ? ['--secrets-file', secretsPath] : [])],
     { cwd: directory, env: wranglerEnv(info, env), stdio: ['ignore', 'ignore', 'inherit'] });
 
     let shownNow, deployed;

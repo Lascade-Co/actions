@@ -126,6 +126,97 @@ older check would refuse them.
 The staging site must also accept the token, which is set where its access rules
 are kept. A login page in place of an API response means it doesn't.
 
+## Shared staging Preview
+
+`staging: true` gives a site one stable staging address,
+`staging.<production address>`, for links that must keep working, such as those
+in emails. It is the same input as for
+[services](service-deployment.md#shared-staging-preview): one Worker Preview named
+`staging` that shows one pull request at a time. It is off by default, and a site
+without it is deployed as before.
+
+```yaml
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, closed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: false
+permissions:
+  contents: read
+jobs:
+  deploy:
+    uses: Lascade-Co/actions/.github/workflows/vinext-deploy-trigger.yml@main
+    with:
+      staging: true
+      project_slug: your-infisical-project-slug
+    secrets:
+      central_dispatch_token: ${{ secrets.CENTRAL_DISPATCH_TOKEN }}
+```
+
+It turns `pr_previews` on too: a pull request gets its own `pr-<N>` as always,
+and the same bundle then goes to `staging`. The pull request comment names the
+staging address, or says why staging was not updated.
+
+**What it shows**
+
+| Event | `staging` shows |
+| --- | --- |
+| A pull request into `main` is opened or pushed to | that pull request; the newest run wins |
+| The shown one closes, becomes a draft or changes its base | the most recently updated other open pull request whose own Preview deployed, or else `main` |
+| `main` moves while an open pull request is shown | no change |
+| `main` moves and none is shown | the new `main` |
+
+A draft or a new base is noticed at the next close or push to `main`. Unlike a
+service's, the Preview is never deleted because nothing is open. `main` is built
+again for it with staging values and the `previews` bindings, never the production
+bundle, whose `NEXT_PUBLIC_*` values are production's.
+
+**What it costs.** One more upload per pull request run. One more build and run
+for each push to `main`, and for each pull request into `main` closed unmerged.
+That build also runs when it turns out that staging keeps what it shows.
+
+**Setup.** The site needs a `previews` block and no D1 `migrations_dir` in it, as
+for `pr_previews`. Before merging `staging: true`, turn Preview on for the custom domain
+(`previews_enabled`): in Cloudflare, Workers & Pages, the Worker, its **Domains**
+tab. Unlike for a service, `preview_urls` stays `true`.
+
+A site on the shared web base needs web base release 2 first. Its checks allow only
+known edits to `deploy.yml`, and `staging: true` is one of them from that release on.
+
+Previews on a custom domain differ from those on `workers.dev`:
+
+- They are public unless Cloudflare Access covers them, and Cloudflare adds no
+  `X-Robots-Tag: noindex` to them. Keep them behind the login.
+- `staging.www.example.com` is under `www.example.com`, so the browser sends it every
+  cookie that production sets with a `Domain` of that name or a parent. A cookie
+  staging sets with such a `Domain` reaches production too. Set session cookies
+  without `Domain`.
+
+`main` switches it on: until the workflow file there calls this trigger with
+`staging: true`, a pull request that adds the line gets only its own Preview.
+
+**When something fails.** A pull request's own Preview and its `vinext/preview`
+status stand even if the staging part fails; the comment says so and the run ends
+as failed. The other updates report `vinext/shared-staging` on the head of `main`,
+and on the pull request's commit if they chose one. If one fails, staging keeps
+what it showed, a closed pull request included: run the workflow by hand on
+`main`. It also fails when the chosen pull request is pushed to, closed, made a
+draft or given another base before the upload. A Preview named `staging` that does
+not say what it shows is left alone: delete it by hand. One that holds a secret
+Infisical no longer has is deleted and made again in the same run.
+
+Production cannot change here: these runs only call
+`wrangler preview --name staging`, and fail if the active production deployment
+differs afterwards.
+
+**Turning it off.** Remove the input, delete the Preview (`wrangler preview delete
+--name staging --worker-name <worker>`), then turn Preview off for the domain.
+
 ## Workers Cache and rate limits
 
 Source-owned `cache` and Worker-entrypoint `exports` configuration is retained
