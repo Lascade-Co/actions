@@ -53,19 +53,20 @@ A main-only project omits `staging` in `wrangler.jsonc` and triggers only on
   `project_slug` input is optional. It passes `CENTRAL_DISPATCH_TOKEN` as the
   reusable workflow secret.
 
-## What a pull request may take
+## What pull requests and `dev` may take
 
-A pull request's Preview runs unmerged code with real staging values. So it gets only
-what `main` already has, whatever branch it targets:
+A pull request's Preview, and `dev`, run code that is not on `main` with real staging
+values. So they get only what `main` already has, whatever branch a pull request
+targets:
 
-- Every binding in its `previews` block must be in `previews` on `main`, field for
-  field. Fewer bindings, another order, and settings that bind nothing (`cache`,
+- Every binding in the `previews` block must be in `previews` on `main`, field for
+  field. A `dev` without that block is held to `env.staging` on `main` instead. Fewer bindings, another order, and settings that bind nothing (`cache`,
   `observability`) are fine.
-- Its `project_slug` must be written as `project_slug: <name>` in a workflow file on
-  `main`.
+- The `project_slug` must be written as `project_slug: <name>` in a workflow file on
+  `main`. This holds for production too.
 
-Otherwise the run fails before the build, the status `vinext/preview` is red and the
-sealed log says what to merge. `main` and `dev` deploys are not checked.
+Otherwise the run fails before the build, a pull request's `vinext/preview` status is
+red and the sealed log says what to merge.
 
 - **A new or changed binding:** merge it on its own first. That pull request gets no
   Preview and its `vinext/preview` is red; review and merge it all the same. Then

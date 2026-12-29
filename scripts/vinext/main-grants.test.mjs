@@ -71,6 +71,27 @@ test('a pull request gets only bindings that main has, whatever its base branch 
   await assert.rejects(assertBaseWorker(plan(previews), github()), /DATA \(r2_buckets\), IMAGES \(images\)/);
 });
 
+const devPlan = project => ({ repo, sha: baseSha, branch: 'dev', target: 'staging', project: { account_id: account, worker_name: 'example-web', ...project } });
+const native = previews => devPlan({ preview_mode: 'native', preview_name: 'stg', preview_config: previews, environments: { staging: { bindings: previews } } });
+const alias = bindings => devPlan({ preview_mode: 'alias', environments: { staging: { bindings } } });
+
+test('dev gets only what main has, before the build and before the upload', async () => {
+  const uploading = plan => deploy(plan, {
+    bundleRoot: '/none', envFile: '/none', wranglerBin: '/none', env: {}, github: github(),
+    cloudflare: async () => assert.fail('no Cloudflare request'), execute: () => assert.fail('no upload'),
+  });
+  for (const plan of [native({ r2_buckets: [bucket] }), alias({ r2_buckets: [bucket] })]) await assert.rejects(uploading(plan), /DATA \(r2_buckets\)/);
+  await assertGrantedByMain(native({ r2_buckets: [bucket] }), github({ main: config({ r2_buckets: [bucket] }) }));
+});
+
+test('without a previews block, dev is held to env.staging on main', async () => {
+  const main = { ...config(), env: { staging: { r2_buckets: [bucket] } } };
+  await assertGrantedByMain(alias({ r2_buckets: [bucket] }), github({ main }));
+  await assert.rejects(assertGrantedByMain(alias({ r2_buckets: [{ ...bucket, bucket_name: 'other' }] }), github({ main })), /not in env\.staging on main as written here: DATA/);
+  // Leaving out the previews block is no way round it.
+  await assert.rejects(assertGrantedByMain(alias({ r2_buckets: [bucket] }), github({ main: config({ images: { binding: 'IMAGES' } }) })), /DATA/);
+});
+
 test('a site\'s first previews block is told the way through', async () => {
   for (const main of [config(), null]) {
     await assert.rejects(assertGrantedByMain(plan({ images: { binding: 'IMAGES' } }), github({ main })), /main has no previews block yet\. Merge .* without pr_previews: true/);
@@ -120,13 +141,13 @@ test('CLI prepare reads nothing from Infisical for a project main does not name'
         : path.endsWith(`/git/commits/${sha}`) ? { tree: { sha: baseSha } } : path.endsWith(`/git/trees/${baseSha}`) ? { tree: [] } : await respond(path);
     return new Response(JSON.stringify(body));
   };
-  const run = async slug => {
+  const run = async (slug, target = { sha, branch: 'feat/x', pr_number: 42, pr_action: 'opened' }) => {
     hosts.length = errors.length = 0;
     process.exitCode = undefined;
     process.argv[2] = 'prepare';
     Object.assign(process.env, {
       GITHUB_OUTPUT: join(root, 'out'), GH_TOKEN: 't', INFISICAL_DOMAIN: 'https://infisical.example', INFISICAL_CLIENT_ID: 'i', INFISICAL_CLIENT_SECRET: 's',
-      PAYLOAD_JSON: JSON.stringify({ repo, sha, branch: 'feat/x', pr_number: 42, pr_action: 'opened', project_slug: slug, source_run_url: `https://github.com/${repo}/actions/runs/1` }),
+      PAYLOAD_JSON: JSON.stringify({ repo, ...target, project_slug: slug, source_run_url: `https://github.com/${repo}/actions/runs/1` }),
     });
     await import(`./cli.mjs?grants=${Math.random()}`);
     return process.exitCode;
@@ -135,6 +156,14 @@ test('CLI prepare reads nothing from Infisical for a project main does not name'
     assert.equal(await run('someone-elses'), 1);
     assert.match(errors.join(), /project_slug: someone-elses is not written/);
     assert.equal(hosts.includes('infisical.example'), false);
+    // Neither does production or dev, and a site without a project asks nothing.
+    for (const branch of ['main', 'dev']) {
+      assert.equal(await run('someone-elses', { sha, branch }), 1, branch);
+      assert.match(errors.join(), /project_slug: someone-elses is not written/, branch);
+      assert.equal(hosts.includes('infisical.example'), false, branch);
+      assert.equal(await run('example-web', { sha, branch }), undefined, errors.join());
+      assert.equal(await run('', { sha, branch }), undefined, errors.join());
+    }
     assert.equal(await run('example-web'), undefined, errors.join());
     assert.equal(hosts.includes('infisical.example'), true);
     assert.match(readFileSync(join(root, 'out'), 'utf8'), /^plan=/m);

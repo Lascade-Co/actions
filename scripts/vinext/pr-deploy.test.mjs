@@ -745,13 +745,21 @@ test('CLI verify-source refuses a PR head that targets a different Worker than b
     assert.equal(accepted.exitCode, undefined, `${ref}: ${accepted.errors.join('\n')}`);
   }
 
-  // dev and main are unchanged: no PR or base lookup.
-  const dev = await runCli('verify-source', { PLAN_JSON: JSON.stringify(planFor({ ...base, branch: 'dev' })), GH_TOKEN: 't' }, async url => {
-    assert.equal(url.pathname, '/repos/Lascade-Co/example-web/commits/dev');
-    return { sha: base.sha };
+  // dev has no pull request or base; its bindings are held to main's.
+  const verifyBranch = (branch, wrangler) => runCli('verify-source', { PLAN_JSON: JSON.stringify(planFor({ ...base, branch })), GH_TOKEN: 't' }, async url => {
+    if (url.pathname === `/repos/Lascade-Co/example-web/commits/${branch}`) return { sha: base.sha };
+    const file = sourceFiles(url, baseSha, wrangler);
+    if (file && branch === 'dev') return file;
+    throw new Error(`Unexpected request ${url}`);
   });
+  const dev = await verifyBranch('dev', nativeSource().wrangler);
   assert.equal(dev.exitCode, undefined, dev.errors.join('\n'));
-  assert.equal(dev.requests.length, 1);
+  const beyond = await verifyBranch('dev', { ...nativeSource().wrangler, previews: {} });
+  assert.equal(beyond.exitCode, 1);
+  assert.match(beyond.errors.join('\n'), /IMAGES \(images\)/);
+  const main = await verifyBranch('main');
+  assert.equal(main.exitCode, undefined, main.errors.join('\n'));
+  assert.equal(main.requests.length, 1);
 });
 
 test('comment accepts the ci.lascade.com run link the runner sends, and rejects lookalikes', () => {

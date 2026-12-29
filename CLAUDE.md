@@ -65,7 +65,8 @@ Never use secret bulk for previews. Native Previews only: the deploy step adds t
 central staging access token and wraps the built entry so global `fetch` signs in to
 staging hosts; keep production and the legacy alias free of both. See
 `docs/vinext-deployment.md` before changing the shared runner.
-A PR gets only the `previews` bindings and the `project_slug` that `main` already has
+PRs and `dev` get only the preview bindings that `main` already has, and every target
+only a `project_slug` that a workflow on `main` names
 (`assertGrantedByMain`, `assertProjectSlugOnMain` in `scripts/vinext/source.mjs`): the slug
 is checked before Infisical is read, the bindings before the build and before the upload.
 The reusable trigger accepts source pushes and manual `workflow_dispatch`

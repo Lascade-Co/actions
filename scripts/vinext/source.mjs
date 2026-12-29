@@ -216,7 +216,9 @@ export function previewBindingsBeyond(previews, main) {
   });
 }
 
-// Unmerged code could otherwise bind any resource of the account to its Preview.
+// Code that is not on main could otherwise bind any resource of the account. A
+// Preview, dev's included, is held to `previews` on main; the legacy dev upload,
+// which has no such block, to `env.staging`.
 export async function assertGrantedByMain(plan, github) {
   const sha = await mainHead(plan.repo, github);
   let main;
@@ -225,9 +227,11 @@ export async function assertGrantedByMain(plan, github) {
     if (error instanceof SyntaxError) throw new Error('wrangler.jsonc on main is not valid JSON');
     if (!/^API request failed \(404\)/.test(error.message)) throw error;
   }
-  const beyond = previewBindingsBeyond(plan.project.preview_config, main?.previews);
-  assert(beyond.length === 0 || main?.previews, `No Preview: main has no previews block yet. Merge the block to main first, in a pull request without pr_previews: true; pull requests get Previews from then on`);
-  assert(beyond.length === 0, `No Preview: preview binding(s) not in previews on main as written here: ${beyond.join(', ')}. Merge that change to main on its own first, then update this branch from main. If main has changed them since, updating the branch is enough`);
+  const native = plan.project.preview_mode === 'native';
+  const granted = native ? main?.previews : main?.env?.staging;
+  const beyond = previewBindingsBeyond(native ? plan.project.preview_config : plan.project.environments.staging.bindings, granted);
+  assert(beyond.length === 0 || !native || granted, `No Preview: main has no previews block yet. Merge the block to main first, in a pull request without pr_previews: true; pull requests get Previews from then on`);
+  assert(beyond.length === 0, `No Preview: preview binding(s) not in ${native ? 'previews' : 'env.staging'} on main as written here: ${beyond.join(', ')}. Merge that change to main on its own first, then update this branch from main. If main has changed them since, updating the branch is enough`);
 }
 
 // The project slug says whose secrets are read, so it must be one that a workflow

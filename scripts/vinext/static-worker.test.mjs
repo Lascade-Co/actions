@@ -9,6 +9,7 @@ import { deploy } from './deploy.mjs';
 import { validateStaticWorker } from './static-worker.mjs';
 
 const sha = 'a'.repeat(40);
+const wranglerFile = value => { const text = JSON.stringify(value); return { type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64'), size: Buffer.byteLength(text) }; };
 const dispatch = (repo, branch = 'main') => ({ repo: `Lascade-Co/${repo}`, branch, sha, source_run_url: `https://github.com/Lascade-Co/${repo}/actions/runs/1` });
 
 function source(name, staticName) {
@@ -61,7 +62,7 @@ async function run({ repo = 'example-app', worker = 'example-app', staticName = 
     let uploadedTag, superseded = false;
     const result = await deploy(plan, {
       bundleRoot, envFile, wranglerBin: '/wrangler.js', env: { CLOUDFLARE_ENV: 'production', WRANGLER_CI_OVERRIDE_NAME: 'x' },
-      github: async () => ({ sha: superseded ? 'b'.repeat(40) : sha }),
+      github: async path => path.includes('/contents/wrangler.jsonc?') ? wranglerFile(source(worker, staticName ?? undefined).wrangler) : { sha: superseded ? 'b'.repeat(40) : sha },
       pause: async () => {},
       cloudflare: async path => {
         if (path.endsWith('/deployments')) return { deployments: branch === 'main' && uploadedTag ? [{ versions: [{ version_id: 'v', percentage: 100 }] }] : [] };

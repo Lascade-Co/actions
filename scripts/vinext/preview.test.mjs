@@ -34,6 +34,10 @@ function nativeSource() {
   };
 }
 
+// Every branch is at the dispatched commit, and main declares the same bindings.
+const wranglerFile = value => { const text = JSON.stringify(value); return { type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64'), size: Buffer.byteLength(text) }; };
+const github = async path => path.includes('/contents/wrangler.jsonc?') ? wranglerFile(nativeSource().wrangler) : { sha: payload.sha };
+
 function nativeBundle(root, plan, source, values = { APP_SECRET: 'selected' }) {
   const bundleRoot = join(root, 'bundle');
   mkdirSync(join(bundleRoot, 'server'), { recursive: true });
@@ -166,7 +170,7 @@ test('native Preview deploy passes Infisical secret file atomically and preserve
     let uploadedTag;
     const result = await deploy(plan, {
       bundleRoot, envFile, wranglerBin: '/wrangler.js', env: {},
-      github: async () => ({ sha: payload.sha }),
+      github,
       cloudflare: async path => {
         if (path.endsWith('/previews/stg/deployments/latest')) return { id: 'deployment-id', annotations: { 'workers/tag': uploadedTag }, env: { APP_SECRET: { type: 'secret_text' }, VINEXT_METADATA: { type: 'secret_text' }, IMAGES: { type: 'images' } } };
         if (path.endsWith('/previews/stg')) return { id: 'preview-id', name: 'stg', urls: ['https://stg.example.com'] };
@@ -198,7 +202,7 @@ test('native Preview rejects unexpected remote secret bindings', async () => {
     let uploadedTag;
     await assert.rejects(() => deploy(plan, {
       bundleRoot, envFile, wranglerBin: '/wrangler.js', env: {},
-      github: async () => ({ sha: payload.sha }),
+      github,
       cloudflare: async path => {
         if (path.endsWith('/previews/stg/deployments/latest')) return { id: 'deployment-id', annotations: { 'workers/tag': uploadedTag }, env: { APP_SECRET: { type: 'secret_text' }, OLD_SECRET: { type: 'secret_text' } } };
         if (path.endsWith('/previews/stg')) return { id: 'preview-id', name: 'stg', urls: ['https://stg.example.com'] };
@@ -218,7 +222,7 @@ test('native Preview does not credit an unrelated latest deployment', async () =
     const { bundleRoot, envFile } = nativeBundle(root, plan, source);
     await assert.rejects(() => deploy(plan, {
       bundleRoot, envFile, wranglerBin: '/wrangler.js', env: {},
-      github: async () => ({ sha: payload.sha }),
+      github,
       pause: async () => {},
       cloudflare: async path => {
         if (path.endsWith('/previews/stg/deployments/latest')) return { id: 'deployment-id', annotations: { 'workers/tag': 'another-upload' }, env: { APP_SECRET: { type: 'secret_text' } } };
@@ -240,7 +244,7 @@ test('native Preview accepts no runtime secrets when Cloudflare omits env', asyn
     let uploadedTag;
     const result = await deploy(plan, {
       bundleRoot, envFile, wranglerBin: '/wrangler.js', env: {},
-      github: async () => ({ sha: payload.sha }),
+      github,
       cloudflare: async path => {
         if (path.endsWith('/previews/stg/deployments/latest')) return { id: 'deployment-id', annotations: { 'workers/tag': uploadedTag } };
         if (path.endsWith('/previews/stg')) return { id: 'preview-id', name: 'stg', urls: ['https://stg.example.com'] };
@@ -264,7 +268,7 @@ test('first native Preview works without an active production deployment', async
       let latestCalls = 0;
       const result = await deploy(plan, {
         bundleRoot, envFile, wranglerBin: '/wrangler.js', env: {},
-        github: async () => ({ sha: payload.sha }),
+        github,
         pause: async () => {},
         cloudflare: async path => {
           if (path.endsWith('/previews/stg/deployments/latest')) {
@@ -298,7 +302,7 @@ test('first native production deploy works after a Preview with no active versio
     let uploadedTag;
     const result = await deploy(plan, {
       bundleRoot, envFile, wranglerBin: '/wrangler.js', env: {},
-      github: async () => ({ sha: payload.sha }),
+      github,
       cloudflare: async path => {
         if (path.endsWith('/deployments')) return { deployments: ++deploymentCalls === 1 ? [] : [{ versions: [{ version_id: 'new-version', percentage: 100 }] }] };
         if (path.includes('/versions?')) return { items: /[?&]page=1$/.test(path) ? [{ id: 'new-version', metadata: { created_on: '2026-09-24T00:00:00Z' }, annotations: { 'workers/tag': uploadedTag } }] : [] };
@@ -327,7 +331,7 @@ test('native production rejects an active version missing a runtime secret', asy
     let uploadedTag;
     await assert.rejects(() => deploy(plan, {
       bundleRoot, envFile, wranglerBin: '/wrangler.js', env: {},
-      github: async () => ({ sha: payload.sha }),
+      github,
       cloudflare: async path => {
         if (path.endsWith('/deployments')) return { deployments: ++deploymentCalls === 1 ? [] : [{ versions: [{ version_id: 'new-version', percentage: 100 }] }] };
         if (path.includes('/versions?')) return { items: /[?&]page=1$/.test(path) ? [{ id: 'new-version', metadata: { created_on: '2026-09-24T00:00:00Z' }, annotations: { 'workers/tag': uploadedTag } }] : [] };
@@ -349,7 +353,7 @@ test('native production rejects unexpected existing secret bindings before deplo
     let executed = false;
     await assert.rejects(() => deploy(plan, {
       bundleRoot, envFile, wranglerBin: '/wrangler.js', env: {},
-      github: async () => ({ sha: payload.sha }),
+      github,
       cloudflare: async path => {
         if (path.endsWith('/deployments')) return { deployments: [{ versions: [{ version_id: 'active', percentage: 100 }] }] };
         if (path.includes('/versions?')) return { items: /[?&]page=1$/.test(path) ? [{ id: 'latest', metadata: { created_on: '2026-09-24T00:00:00Z' } }] : [] };
