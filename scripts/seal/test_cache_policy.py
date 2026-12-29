@@ -44,6 +44,7 @@ KNOWN = {
     'softprops/action-gh-release', 'stefanzweifel/git-auto-commit-action', 'subosito/flutter-action',
 }
 
+OWN_MAC = "needs.prepare.outputs.own_mac != 'true'"
 HOSTED_RUNNERS = {'macos-latest', 'xcode-27'}  # the only labels a request may choose
 
 
@@ -140,6 +141,49 @@ def test_every_action_is_known():
                   # a job that calls another workflow has `uses` itself and no steps
                   for step in [*(body.get('steps') or []), body] if (reason := unknown_action(step))})
     assert not bad, '\n'.join(bad)
+
+
+def conjuncts(condition):
+    text = str(condition or '').strip().removeprefix('${{').removesuffix('}}')
+    return [] if '||' in text and '(' not in text else [part.strip() for part in text.split('&&')]
+
+
+def publishes(step):
+    action = str(step.get('uses', '')).split('@')[0]
+    if action.endswith('actions/gh-bundle-cache'):
+        return (step.get('with') or {}).get('mode') not in ('restore', 'check')
+    return bool(re.search(r'\boras\b[^\n;|&]*\bpush\b|bundle_cache\.py["\']?\s+["\']?publish\b', script_of(step)))
+
+
+def unguarded_publishes(body):
+    """Publish steps of this job that could run on our own Mac, whose folders hold what earlier jobs left."""
+    if not re.search(r'amper-ios|own_mac|self-hosted', str(body.get('runs-on'))):
+        return []
+    steps = body.get('steps') or []
+    skipped_there = {f"steps.{s['id']}.outcome == 'success'" for s in steps
+                     if s.get('id') and OWN_MAC in conjuncts(s.get('if'))}
+    return [s.get('name') for s in steps
+            if publishes(s) and not ({OWN_MAC} | skipped_there) & set(conjuncts(s.get('if')))]
+
+
+def test_our_own_mac_publishes_no_bundle():
+    bad = [f'{name} job {job}: {step}' for name, job, body in jobs_here() for step in unguarded_publishes(body)]
+    assert not bad, ('Folders on our own Mac keep what earlier jobs left, so nothing there may be published. Add '
+                     f'`{OWN_MAC}` to the `if`:\n' + '\n'.join(bad))
+
+
+@pytest.mark.parametrize('condition, guarded', [
+    ("${{ needs.prepare.outputs.own_mac != 'true' && steps.a.outputs.hit != 'true' }}", True),
+    ("${{ !cancelled() && needs.prepare.outputs.own_mac != 'true' }}", True),
+    ("${{ needs.prepare.outputs.own_mac != 'true' || always() }}", False),
+    ("${{ steps.a.outputs.hit != 'true' }}", False),
+    (None, False),
+])
+def test_the_own_mac_guard(condition, guarded):
+    step = {'name': 'Publish', 'uses': './control/actions/gh-bundle-cache', 'with': {'mode': 'publish'}, 'if': condition}
+    job = {'runs-on': "${{ needs.prepare.outputs.own_mac == 'true' && 'amper-ios' || 'macos-latest' }}",
+           'steps': [step]}
+    assert unguarded_publishes(job) == ([] if guarded else ['Publish'])
 
 
 def runner_problem(runs_on):

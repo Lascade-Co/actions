@@ -469,7 +469,7 @@ jobs:
           source/build/ci/release/ios/SourcePackages
         token: ${{ github.token }}
       continue-on-error: true
-      if: ${{ steps.spm-cache.outputs.hit != 'true' }}
+      if: ${{ needs.prepare.outputs.own_mac != 'true' && steps.spm-cache.outputs.hit != 'true' }}
     - name: Install temporary Apple distribution signing
       uses: ./control/actions/apple-signing
       with:
@@ -516,7 +516,7 @@ jobs:
         paths: ~/.konan
         token: ${{ github.token }}
       continue-on-error: true
-      if: ${{ !cancelled() && steps.build.outcome != 'skipped' && steps.konan-cache.outputs.hit != 'true' }}
+      if: ${{ !cancelled() && needs.prepare.outputs.own_mac != 'true' && steps.build.outcome != 'skipped' && steps.konan-cache.outputs.hit != 'true' }}
     - name: Publish angle OCI bundle
       uses: ./control/actions/gh-bundle-cache
       with:
@@ -527,7 +527,7 @@ jobs:
         paths: source/shared/build/angle
         token: ${{ github.token }}
       continue-on-error: true
-      if: ${{ !cancelled() && steps.build.outcome != 'skipped' && needs.prepare.outputs.angle_revision != '' && steps.angle-cache.outputs.hit != 'true' }}
+      if: ${{ !cancelled() && needs.prepare.outputs.own_mac != 'true' && steps.build.outcome != 'skipped' && needs.prepare.outputs.angle_revision != '' && steps.angle-cache.outputs.hit != 'true' }}
     - name: Publish gradle OCI bundle
       uses: ./control/actions/gh-bundle-cache
       with:
@@ -541,7 +541,7 @@ jobs:
           ~/.gradle/wrapper
         token: ${{ github.token }}
       continue-on-error: true
-      if: ${{ !cancelled() && steps.build.outcome != 'skipped' && steps.gradle-cache.outputs.hit != 'true' }}
+      if: ${{ !cancelled() && needs.prepare.outputs.own_mac != 'true' && steps.build.outcome != 'skipped' && steps.gradle-cache.outputs.hit != 'true' }}
     - name: Remove temporary provisioning profiles
       uses: ./control/actions/apple-signing
       with:

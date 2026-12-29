@@ -33,7 +33,7 @@ recipe (Kotlin/Native release binary caches with a 3-GiB Native heap, as Staging
 publishes a missing Gradle, SwiftPM or Konan OCI bundle, and ANGLE for an app that pins
 `angleRevision` in `shared/build.gradle.kts`. The Konan bundle is shared
 with Staging because both build the same release caches; the SwiftPM bundle keeps a separate
-name because its paths differ. The archive and export retain an App Store IPA plus a dSYMs zip;
+name because its paths differ. On our own Mac `ios-build` publishes no bundle. The archive and export retain an App Store IPA plus a dSYMs zip;
 production Firebase Crashlytics receives the unzipped dSYMs. This build does not upload the IPA to Apple;
 the `publish-kmp` consumer does that once it owns the publishing transaction.
 

@@ -23,6 +23,7 @@ and the ANGLE download directory. Do not include source code, signing material,
 `local.properties`, or the whole Gradle user home. Small Gradle configuration and
 build-cache state stays with `gradle/actions/setup-gradle`. Release jobs use `mode: check` instead of `restore`:
 it only reports whether the exact tag exists, so that a missing bundle is still published.
+Nothing is published from our own Mac, whose folders keep what earlier jobs left.
 
 Restore tries the exact tag then the fallback, validating every archive path
 before extraction. Parent-relative toolchain symlinks are preserved when their
