@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { assert, validateStaticWorkerSource, behaviorKeys, bindingKeys, dispatchRoute, dispatchTarget, nonemptyValues, sameBehaviorValue, sourceEnvironment, validateDispatch, validateRateLimits, validateWorkerBehavior } from './config.mjs';
 
 const noPlainVars = source => source.vars === undefined || (source.vars && typeof source.vars === 'object' && !Array.isArray(source.vars) && Object.keys(source.vars).length === 0);
@@ -191,6 +192,62 @@ export async function assertBaseWorker(plan, github) {
   try { wrangler = JSON.parse(await fileAtCommit({ repo: plan.repo, sha: pull.base.sha }, github, 'wrangler.jsonc')); }
   catch (error) { throw error instanceof SyntaxError ? new Error('Base branch wrangler.jsonc is not valid JSON') : error; }
   assert(wrangler?.name === plan.project.worker_name && wrangler.account_id === plan.project.account_id, 'A PR Preview must use the Worker and account its base branch deploys to');
+  await assertGrantedByMain(plan, github);
+}
+
+export const mainHead = async (repo, github) => (await github(`/repos/${repo}/commits/main`)).sha;
+
+// The bindings of a `previews` block that main's block does not have exactly as
+// written, as `name (kind)`. A shape this does not know is never granted.
+export function previewBindingsBeyond(previews, main) {
+  const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const entriesOf = (settings, key) => {
+    const value = settings?.[key];
+    if (value === undefined) return [];
+    if (Array.isArray(value)) return value;
+    // durable_objects and queues hold their lists one level down.
+    if (['durable_objects', 'queues'].includes(key) && isObject(value)) return Object.values(value).flatMap(list => list);
+    return [value];
+  };
+  return bindingKeys.flatMap(key => {
+    const granted = entriesOf(main, key);
+    return entriesOf(previews, key).filter(entry => !granted.some(found => isDeepStrictEqual(found, entry)))
+      .map(entry => `${entry?.binding ?? entry?.name ?? 'one without a name'} (${key})`);
+  });
+}
+
+// Code that is not on main could otherwise bind any resource of the account. A
+// Preview, dev's included, is held to `previews` on main; the legacy dev upload,
+// which has no such block, to `env.staging`.
+export async function assertGrantedByMain(plan, github) {
+  const sha = await mainHead(plan.repo, github);
+  let main;
+  try { main = JSON.parse(await fileAtCommit({ repo: plan.repo, sha }, github, 'wrangler.jsonc')); }
+  catch (error) {
+    if (error instanceof SyntaxError) throw new Error('wrangler.jsonc on main is not valid JSON');
+    if (!/^API request failed \(404\)/.test(error.message)) throw error;
+  }
+  const native = plan.project.preview_mode === 'native';
+  const granted = native ? main?.previews : main?.env?.staging;
+  const beyond = previewBindingsBeyond(native ? plan.project.preview_config : plan.project.environments.staging.bindings, granted);
+  assert(beyond.length === 0 || !native || granted, `No Preview: main has no previews block yet. Merge the block to main first, in a pull request without pr_previews: true; pull requests get Previews from then on`);
+  assert(beyond.length === 0, `No Preview: preview binding(s) not in ${native ? 'previews' : 'env.staging'} on main as written here: ${beyond.join(', ')}. Merge that change to main on its own first, then update this branch from main. If main has changed them since, updating the branch is enough`);
+}
+
+// The project slug says whose secrets are read, so it must be one that a workflow
+// on main itself names, not only one that the request names.
+export async function assertProjectSlugOnMain(repo, sha, slug, github) {
+  const line = new RegExp(`^\\s*project_slug:\\s*(['"]?)${slug}\\1\\s*(#.*)?$`, 'm');
+  const files = await github(`/repos/${repo}/contents/.github/workflows?ref=${sha}`).catch(error => {
+    if (/^API request failed \(404\)/.test(error.message)) return [];
+    throw error;
+  });
+  assert(Array.isArray(files), 'Unexpected list of workflow files');
+  for (const file of files.filter(found => found.type === 'file' && /\.ya?ml$/.test(found.name))) {
+    const { content } = await github(`/repos/${repo}/contents/.github/workflows/${encodeURIComponent(file.name)}?ref=${sha}`);
+    if (line.test(Buffer.from(content ?? '', 'base64').toString('utf8'))) return;
+  }
+  throw new Error(`project_slug: ${slug} is not written in any workflow file on main, so it is not used. Add that line to the caller's workflow and merge it, without the workflow's push trigger if main must not deploy yet`);
 }
 
 // A closed-PR cleanup. A reopened PR is a quiet no-op before anything else is

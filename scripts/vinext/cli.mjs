@@ -1,7 +1,7 @@
 import { appendFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dispatchRoute, dispatchTarget, prepare, statusPlan, validateDispatch, assert } from './config.mjs';
-import { assertBaseWorker, fetchSourceFiles, projectFromSource, resolveCleanup } from './source.mjs';
+import { assertBaseWorker, assertGrantedByMain, assertProjectSlugOnMain, fetchSourceFiles, mainHead, projectFromSource, resolveCleanup } from './source.mjs';
 import { build } from './build.mjs';
 import { assertAppSlug, deletePreview, deploy, request, isCurrent, previewCommentBody, upsertPreviewComment } from './deploy.mjs';
 import { exportSecrets, loadSecrets } from './secrets.mjs';
@@ -32,6 +32,8 @@ try {
     const payload = JSON.parse(env.PAYLOAD_JSON);
     const { project_slug } = validateDispatch(payload);
     assert(dispatchRoute(payload) === 'deploy', 'A closed pull request only deletes its Preview');
+    // Whatever the target: a request names the project, but main decides which one it may be.
+    if (project_slug) await assertProjectSlugOnMain(payload.repo, await mainHead(payload.repo, github), project_slug, github);
     const source = await fetchSourceFiles(payload, github);
     // Keyed on the target, not the branch: a PR whose head is main is still a PR Preview.
     const infisical_env = dispatchTarget(payload) === 'production' ? 'prod' : 'staging';
@@ -77,6 +79,7 @@ try {
       assert(await isCurrent(plan, github), plan.target === 'pr' ? 'Requested source commit is not the current PR head' : 'Requested source commit is not the current branch HEAD');
       // Fail before the build; deploy() checks again just before uploading.
       if (plan.target === 'pr') await assertBaseWorker(plan, github);
+      else if (plan.target === 'staging') await assertGrantedByMain(plan, github);
     } else if (command === 'secrets') {
       await exportSecrets(plan, { file: env.INFISICAL_ENV_FILE, kind: env.SECRET_KIND });
     } else if (command === 'build') {

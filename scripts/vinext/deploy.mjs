@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { assert, staticWorkerName } from './config.mjs';
 import { deployStaticWorker, validateStaticWorker } from './static-worker.mjs';
 import { readSecrets, selectValues, validateBundle, validateD1Migrations, run } from './build.mjs';
-import { assertBaseWorker } from './source.mjs';
+import { assertBaseWorker, assertGrantedByMain } from './source.mjs';
 import { stagingAccess, stagingAccessNames, usesStagingAccess, wrapEntry } from './staging-access.mjs';
 
 export async function request(url, token, options = {}) {
@@ -219,7 +219,7 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
   if (plan.target === 'pr') {
     assertPullRequestPlan(plan);
     await assertBaseWorker(plan, github);
-  }
+  } else if (plan.target === 'staging') await assertGrantedByMain(plan, github);
   const values = readSecrets(envFile);
   const access = stagingAccess(plan, env);
   const secrets = { ...selectValues(values, plan.project.runtime_secrets), ...access };

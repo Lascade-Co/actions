@@ -53,6 +53,36 @@ A main-only project omits `staging` in `wrangler.jsonc` and triggers only on
   `project_slug` input is optional. It passes `CENTRAL_DISPATCH_TOKEN` as the
   reusable workflow secret.
 
+## What pull requests and `dev` may take
+
+A pull request's Preview, and `dev`, run code that is not on `main` with real staging
+values. So they get only what `main` already has, whatever branch a pull request
+targets:
+
+- Every binding in the `previews` block must be in `previews` on `main`, field for
+  field. A `dev` without that block is held to `env.staging` on `main` instead. Fewer bindings, another order, and settings that bind nothing (`cache`,
+  `observability`) are fine.
+- The `project_slug` must be written as `project_slug: <name>` in a workflow file on
+  `main`. This holds for production too.
+
+Otherwise the run fails before the build, a pull request's `vinext/preview` status is
+red and the sealed log says what to merge.
+
+- **A new or changed binding:** merge it on its own first. That pull request gets no
+  Preview and its `vinext/preview` is red; review and merge it all the same. Then
+  update the branch that uses it from `main`.
+- **A site's first `previews` block:** merge it in a pull request without
+  `pr_previews: true`, which then asks for no Preview. Add `pr_previews: true` in the
+  next one; that one gets its Preview.
+- **A new `project_slug`:** the same, merge the line first.
+- **A site moving here**, whose `main` has no deploy workflow yet: first merge
+  `wrangler.jsonc` and a `deploy.yml` with only the `pull_request` trigger. It
+  names the project and deploys nothing. The pull request that moves the site adds
+  `push`. Until then other pull requests ask for a Preview too, and fail.
+
+Not checked: whether a `previews` binding on `main` reaches a production resource.
+Reviewing it is up to whoever merges it.
+
 ## VPC Services
 
 Existing private services can be declared with Wrangler `vpc_services` bindings.
