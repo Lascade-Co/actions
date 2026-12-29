@@ -1136,6 +1136,40 @@ def members(runner, name):
         return [os.path.normpath(n) for n in t.getnames()]
 
 
+def new_identity(runner, name):
+    """A second key, as a job makes for a hand-over between two jobs of one run."""
+    ident = runner.root / f'{name}.txt'
+    subprocess.run([runner.bin / 'age-keygen', '-o', ident], check=True, capture_output=True)
+    pub = runner.root / f'{name}.pub'
+    subprocess.run([runner.bin / 'age-keygen', '-y', '-o', pub, ident], check=True, capture_output=True)
+    return ident, pub, next(l for l in ident.read_text().splitlines() if l.startswith('AGE-SECRET-KEY-'))
+
+
+def test_pack_to_another_recipient_only_opens_with_its_key(runner, tree):
+    _, pub, secret = new_identity(runner, 'handover')
+    r = runner.tool('seal-pack', '--recipient', pub, 'src', 'a', cwd=tree)
+    assert r.returncode == 0, r.stderr
+    art = runner.seal / 'art' / 'src'
+    dest = runner.root / 'opened'
+    locked = runner.tool('seal-unpack', art, dest, env=runner.unpack_env())
+    assert locked.returncode != 0, 'the repo key must not open a hand-over'
+    opened = runner.tool('seal-unpack', art, dest, env={**runner.env, 'REPO_AGE_KEY': secret})
+    assert opened.returncode == 0, opened.stderr
+    assert listing(dest) == ['b', 'b/y.bin', 'l', 'x.txt']
+
+
+@pytest.mark.parametrize('content', [None, '', 'age1short\n', 'ssh-ed25519 AAAA\n', 'two'])
+def test_pack_refuses_a_bad_recipient(runner, tree, content):
+    _, pub, _ = new_identity(runner, 'handover')
+    bad = runner.root / 'bad.pub'
+    if content is not None:
+        bad.write_text(pub.read_text() * 2 if content == 'two' else content)
+    r = runner.tool('seal-pack', '--recipient', bad, 'src', 'a', cwd=tree)
+    assert r.returncode != 0
+    assert 'recipient' in r.stderr
+    assert not list((runner.seal / 'art').glob('src/*'))
+
+
 def test_pack_expands_quoted_glob(runner, tree):
     """The root is the glob's search path (`a`), as upload-artifact computes it."""
     dest = pack_and_unpack(runner, tree, 'glob', 'a/**/*.bin')
