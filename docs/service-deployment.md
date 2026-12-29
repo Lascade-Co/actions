@@ -122,7 +122,9 @@ jobs:
 - A request for a commit that `main` has left ends as superseded before any of
   it is read or built: the newer commit is asked for on its own.
 - `watch` is for what the build depends on but the runner cannot see: an `.npmrc`,
-  a `tsconfig.json` that another extends, or files beside shared code.
+  a `tsconfig.json` that another extends, files beside shared code, or the source
+  of a generated file that git ignores: a change to it outside the folder would
+  otherwise end as "Unchanged".
 
 ### When a folder is skipped
 
