@@ -9,7 +9,7 @@ import { assert } from '../vinext/config.mjs';
 import { run } from '../vinext/build.mjs';
 import { listVersions, newest } from '../vinext/deploy.mjs';
 import { filesUnder, hashFile } from './build.mjs';
-import { bindingKind, bindingNames, configBindings, entryName, settingsFor, uploadConfig, uploadMessage } from './contract.mjs';
+import { bindingKind, bindingNames, configBindings, entryName, saysDeployed, settingsFor, uploadConfig, uploadMessage } from './contract.mjs';
 
 // Files Wrangler might read as settings have no place among the modules.
 const forbidden = path => path.split('/').some(part => part.startsWith('.') || part.startsWith('wrangler.'));
@@ -121,7 +121,8 @@ function checkOwner(plan, deployment, { owners, folders }, adopt) {
   const elsewhere = folders.find(folder => folder !== (plan.folder ?? ''));
   assert(elsewhere === undefined || adopted,
     `Worker ${deployment.worker} was last deployed from ${from(elsewhere)} of this repo, not from ${from(plan.folder)}. To move it, an admin adds ${entry} to the actions variable SERVICE_ADOPT`);
-  if (owners.length || deployment.worker === plan.repo.split('/')[1]) return;
+  // The name alone is enough only for the repo root's own Worker.
+  if (owners.length || (!plan.folder && deployment.worker === plan.repo.split('/')[1])) return;
   assert(adopted,
     `Worker ${deployment.worker} has no deploy from a repo yet. If it belongs here, an admin adds ${entry} to the actions variable SERVICE_ADOPT (production environment; entries are separated by spaces), then re-runs this. The entry can go after the first deploy`);
 }
@@ -257,8 +258,9 @@ async function compareWithLive(plan, deployment, watched, cloudflare, github) {
     if (deployment.crons !== null && !isDeepStrictEqual((await schedulesOf(plan, deployment, cloudflare)).sort(), [...deployment.crons].sort())) return { why: 'schedules differ' };
     // An upload that went live can still have failed afterwards.
     const statuses = await github(`/repos/${plan.repo}/commits/${commit}/statuses?per_page=100`);
-    const state = statuses.find(status => status.context === `service-deploy/production/${plan.folder}`)?.state;
-    if (state !== 'success') return { why: `status of ${commit.slice(0, 12)} is ${state ?? 'missing'}` };
+    const last = statuses.find(status => status.context === `service-deploy/production/${plan.folder}`);
+    if (last?.state !== 'success') return { why: `status of ${commit.slice(0, 12)} is ${last?.state ?? 'missing'}` };
+    if (!saysDeployed(last.description)) return { why: `status of ${commit.slice(0, 12)} does not say it was deployed` };
     const { status, files } = await github(`/repos/${plan.repo}/compare/${commit}...${plan.sha}`);
     // Anything but a straight line forward would hide changes.
     if (!['ahead', 'identical'].includes(status)) return { why: `comparison is ${status}` };

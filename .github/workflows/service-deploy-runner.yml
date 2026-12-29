@@ -20,6 +20,8 @@ defaults:
 jobs:
   plan:
     runs-on: ubuntu-latest
+    outputs:
+      superseded: ${{ steps.plan.outputs.superseded }}
     environment: production
     timeout-minutes: 5
     steps:
@@ -66,6 +68,7 @@ jobs:
           permission-statuses: write
 
       - name: Check the request, the commit and the source configuration
+        id: plan
         env:
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
           GH_TOKEN: ${{ steps.status-token.outputs.token }}
@@ -90,6 +93,8 @@ jobs:
 
   build:
     needs: plan
+    # Only main's head is ever built: deploy is skipped with it.
+    if: needs.plan.outputs.superseded != 'true'
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 20
@@ -360,8 +365,8 @@ jobs:
         env:
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
           GH_TOKEN: ${{ steps.status-token.outputs.token }}
-          STATUS_STATE: ${{ needs.deploy.result == 'success' && 'success' || 'failure' }}
-          DEPLOY_STATE: ${{ needs.deploy.outputs.state }}
+          STATUS_STATE: ${{ (needs.plan.outputs.superseded == 'true' || needs.deploy.result == 'success') && 'success' || 'failure' }}
+          DEPLOY_STATE: ${{ needs.plan.outputs.superseded == 'true' && 'superseded' || needs.deploy.outputs.state }}
           DEPLOY_SINCE: ${{ needs.deploy.outputs.since }}
           STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
         run: node control/scripts/service-deploy/cli.mjs status

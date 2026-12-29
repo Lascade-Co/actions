@@ -36,6 +36,12 @@ function folderFields({ folder, watch, project_slug }, repo) {
   return { folder, watch: paths };
 }
 
+// The two commit statuses that mean the commit's code is the Worker's: a later
+// run may only skip on top of one of these. Superseded runs report success too.
+export const deployedDescription = 'Service deploy: success';
+export const unchangedDescription = since => `Unchanged since ${since.slice(0, 12)}; not deployed`;
+export const saysDeployed = description => description === deployedDescription || /^Unchanged since [a-f0-9]{12}; not deployed$/.test(description ?? '');
+
 export function validatePayload(payload) {
   assert(plain(payload), 'Invalid deploy request');
   for (const key of Object.keys(payload)) assert(['repo', 'sha', 'source_run_url', 'project_slug', 'folder', 'watch'].includes(key), `Unsupported request field: ${key}`);

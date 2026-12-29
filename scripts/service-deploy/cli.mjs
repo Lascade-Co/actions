@@ -7,7 +7,7 @@ import { assert } from '../vinext/config.mjs';
 import { request } from '../vinext/deploy.mjs';
 import { loadSecrets } from '../vinext/secrets.mjs';
 import { build } from './build.mjs';
-import { plan, validatePayload } from './contract.mjs';
+import { plan, unchangedDescription, validatePayload } from './contract.mjs';
 import { deploy } from './deploy.mjs';
 import { parseJsonc } from './jsonc.mjs';
 
@@ -37,10 +37,17 @@ export async function main(command, env = process.env) {
     output('owner', source.owner);
     output('repo_name', source.repo_name);
   } else if (command === 'plan') {
+    const isHead = async () => (await github(`/repos/${source.repo}/commits/heads/main`)).sha === source.sha;
+    // A folder is asked for after another deploy, so main may have moved on.
+    // Nothing of a commit it has left is read, built or deployed.
+    if (source.folder && !await isHead()) {
+      output('superseded', 'true');
+      console.log('A newer commit is on main; this one is not built.');
+      return;
+    }
     const result = plan(payload, await fetchSource(source, github));
     describe(result);
-    // A folder request for a commit main has left ends as superseded in the deploy job.
-    assert(source.folder || (await github(`/repos/${source.repo}/commits/heads/main`)).sha === source.sha, 'The requested commit is not the head of main');
+    assert(source.folder || await isHead(), 'The requested commit is not the head of main');
     output('wrangler_version', result.wrangler_version);
   } else if (command === 'version') {
     // No head check: the deploy command reports a superseded commit itself.
@@ -72,7 +79,7 @@ export async function main(command, env = process.env) {
     assert(['pending', 'success', 'failure'].includes(env.STATUS_STATE), 'Invalid commit status');
     const description = {
       superseded: 'Superseded by a newer commit',
-      unchanged: `Unchanged since ${(env.DEPLOY_SINCE ?? '').slice(0, 12)}; not deployed`,
+      unchanged: unchangedDescription(env.DEPLOY_SINCE ?? ''),
     }[env.DEPLOY_STATE] ?? `Service deploy: ${env.STATUS_STATE}`;
     const context = `service-deploy/production${source.folder ? `/${source.folder}` : ''}`;
     await github(`/repos/${source.repo}/statuses/${source.sha}`, { method: 'POST', body: JSON.stringify({ state: env.STATUS_STATE, context, target_url: env.STATUS_URL, description }) });

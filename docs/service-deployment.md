@@ -40,8 +40,8 @@ a dashboard edit makes such a version):
 
 - A message naming another repo stops the deploy. Vinext deploys count too. The
   repo is read without case, and the commit may be 7 to 40 characters.
-- With no repo named (the first deploy from here), the Worker's name must equal
-  the repo's name, or the actions variable `SERVICE_ADOPT` (production
+- With no repo named (the first deploy from here), a root deploy's Worker must
+  have the repo's name, or the actions variable `SERVICE_ADOPT` (production
   environment) must hold `Lascade-Co/<repo>:<worker>`. Entries are separated by
   spaces. Remove an entry after the first deploy. The variable's value shows in
   this public repo's step header.
@@ -119,8 +119,10 @@ jobs:
   from the root or another folder is refused, so a wrong `name` cannot replace
   another Worker of the repo. To move one, an admin adds it to `SERVICE_ADOPT`.
   A by-hand deploy must pass the same message.
-- A request for a commit that `main` has left ends as superseded: the newer
-  commit is asked for on its own.
+- A request for a commit that `main` has left ends as superseded before any of
+  it is read or built: the newer commit is asked for on its own.
+- `watch` is for what the build depends on but the runner cannot see: an `.npmrc`,
+  a `tsconfig.json` that another extends, or files beside shared code.
 
 ### When a folder is skipped
 
@@ -129,13 +131,15 @@ Worker only when all of this holds:
 
 - the serving version, or one before it past secret changes only, names a commit
   of this repo and folder;
-- that commit's deploy of the folder reported success;
+- that commit's last status for the folder says it was deployed, or unchanged
+  (a superseded run's success does not count);
 - the schedules match the config;
 - `main` is ahead of that commit, GitHub lists fewer than 300 changed files, and
   none is in `folder`, `watch`, a file the build bundled, or the root's
   `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml` or `tsconfig.json`.
 
-Anything else, a failed request included, deploys. Folder deploys take turns with
+Anything else, a failed request included, deploys. So does asking again for the
+commit that is live: the run has marked it pending. Folder deploys take turns with
 all other service deploys; none is cancelled. The build and `check:deploy` run
 even when the Worker is then skipped.
 

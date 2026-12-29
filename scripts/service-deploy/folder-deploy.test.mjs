@@ -23,8 +23,8 @@ const secretPut = (id, at) => version(id, at, { message: null, trigger: 'secret'
 
 function world(t, {
   versions = [version('v1', 1)], active, percentages, schedules = ['15 * * * *'], deployedFrom = 'wrangler',
-  compare = { status: 'ahead', files: [{ filename: 'app/page.tsx' }] }, statuses = [{ context, state: 'success' }],
-  head = sha, worker = 'example-helper', adopt, request = folderPayload(), wrangler = folderConfig(), inputs = ['index.ts'],
+  compare = { status: 'ahead', files: [{ filename: 'app/page.tsx' }] }, statuses = [{ context, state: 'success', description: 'Service deploy: success' }],
+  head = sha, worker = 'example-helper', adopt, request = folderPayload(), wrangler = folderConfig(), inputs = ['index.ts'], workers,
 } = {}) {
   const box = scratch(t);
   for (const path of ['app/example-helper/wrangler.jsonc', 'app/example-helper/index.ts', 'app/shared/auth.js', 'app/lib/other.js']) box.write(path, 'x');
@@ -38,18 +38,23 @@ function world(t, {
       writeMeta(args, ['index.js'], inputs);
     },
   });
-  let history = [...versions].sort((a, b) => b.number - a.number);
-  let serving = active ?? history[0].id;
+  const record = ({ versions: own = versions, schedules: crons = schedules } = {}) => {
+    const history = [...own].sort((a, b) => b.number - a.number);
+    return { history, serving: active ?? history[0].id, schedules: crons };
+  };
+  const state = Object.fromEntries(Object.entries(workers ?? { [worker]: {} }).map(([name, own]) => [name, record(own)]));
   const uploads = [];
   const asked = [];
   const cloudflare = async path => {
     if (path.includes('/services/')) return { default_environment: { script: { last_deployed_from: deployedFrom } } };
-    assert.ok(path.includes(`/scripts/${worker}/`), path);
-    if (path.endsWith('/deployments')) return { deployments: [{ versions: (percentages ?? [[serving, 100]]).map(([version_id, percentage]) => ({ version_id, percentage })) }] };
+    const name = /\/scripts\/([^/]+)\//.exec(path)?.[1];
+    const own = state[name];
+    assert.ok(own, path);
+    if (path.endsWith('/deployments')) return { deployments: [{ versions: (percentages ?? [[own.serving, 100]]).map(([version_id, percentage]) => ({ version_id, percentage })) }] };
     if (path.endsWith('/secrets')) return [{ name: 'EXAMPLE_API_KEY', type: 'secret_text' }];
-    if (path.endsWith('/schedules')) return { schedules: schedules.map(cron => ({ cron })) };
-    if (path.includes('/versions?')) return { items: path.endsWith('&page=1') ? history.map(({ resources, ...item }) => item) : [] };
-    const found = history.find(item => path.endsWith(`/${item.id}`));
+    if (path.endsWith('/schedules')) return { schedules: own.schedules.map(cron => ({ cron })) };
+    if (path.includes('/versions?')) return { items: path.endsWith('&page=1') ? own.history.map(({ resources, ...item }) => item) : [] };
+    const found = own.history.find(item => path.endsWith(`/${item.id}`));
     return { ...found, resources: { bindings: [...found.resources.bindings, { type: 'secret_text', name: 'EXAMPLE_API_KEY' }] } };
   };
   const github = async path => {
@@ -66,9 +71,10 @@ function world(t, {
     uploads.push({ config, message });
     const next = version('new', 1000, { message });
     next.annotations['workers/tag'] = args[args.indexOf('--tag') + 1];
-    history = [next, ...history];
-    serving = 'new';
-    schedules = config.triggers?.crons ?? schedules;
+    const own = state[config.name];
+    own.history = [next, ...own.history];
+    own.serving = 'new';
+    own.schedules = config.triggers?.crons ?? own.schedules;
   };
   const run = () => deploy(deployPlan, wrangler, {
     bundleRoot: box.path('bundle'), wranglerBin: '/tools/wrangler.js', execute, github, cloudflare, pause: async () => {},
@@ -153,6 +159,57 @@ test('the live commit is found past secret changes, from the serving version dow
   assert.ok(made.asked.some(path => path.includes(`/compare/${live}...`)));
 });
 
+test('only a status that says the Worker was deployed or unchanged counts', async t => {
+  await skipped(t, { statuses: [{ context, state: 'success', description: `Unchanged since ${'b'.repeat(12)}; not deployed` }] });
+  for (const description of ['Superseded by a newer commit', 'Service deploy: pending', 'Unchanged since then', '', undefined]) {
+    await deployed(t, { statuses: [{ context, state: 'success', description }, { context, state: 'failure', description: 'Service deploy: failure' }] }, String(description));
+  }
+});
+
+// A goes live but fails its checks, main moves on, someone re-runs A: that run
+// ends superseded and posts success on A. The next request must still deploy.
+test('a superseded re-run of a commit that failed does not make it skippable', async t => {
+  const posted = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, options) => { posted.push(JSON.parse(options.body)); return { ok: true, status: 200, json: async () => ({}) }; };
+  t.after(() => { globalThis.fetch = original; });
+  const box = scratch(t);
+  for (const [state, result] of [['failure', ''], ['success', 'superseded']]) {
+    await main('status', { PAYLOAD_JSON: JSON.stringify(folderPayload({ sha: live })), GH_TOKEN: 't', STATUS_STATE: state, DEPLOY_STATE: result, STATUS_URL: 'https://example.com', GITHUB_OUTPUT: box.path('o') });
+  }
+  await deployed(t, { statuses: posted.reverse() });
+});
+
+test('a Worker with a traffic split is refused, never skipped', async t => {
+  const made = world(t, { versions: [version('v2', 2), version('v1', 1)], percentages: [['v2', 50], ['v1', 50]] });
+  await assert.rejects(made.run(), /traffic split/);
+  assert.equal(made.uploads.length, 0);
+});
+
+test('the shortcut for a Worker named like the repo is for root runs only', async t => {
+  const wrangler = folderConfig();
+  wrangler.env.production.name = 'example-service';
+  const made = world(t, { wrangler, worker: 'example-service', versions: [version('v1', 1, { message: null })] });
+  await assert.rejects(made.run(), /SERVICE_ADOPT/);
+  assert.equal(made.uploads.length, 0);
+});
+
+test('several Workers are skipped only when every one is unchanged', async t => {
+  const wrangler = folderConfig();
+  delete wrangler.main;
+  delete wrangler.name;
+  for (const key of ['ai', 'd1_databases', 'triggers']) delete wrangler[key];
+  const { production } = wrangler.env;
+  wrangler.env = { one: { ...production, name: 'example-one', main: 'index.ts' }, two: { ...production, name: 'example-two', main: 'index.ts' } };
+  const inStep = { versions: [version('v1', 1)] };
+  const byHand = { versions: [version('v1', 1)], schedules: [] };
+  const all = world(t, { wrangler, workers: { 'example-one': inStep, 'example-two': inStep } });
+  assert.deepEqual(await all.run(), { state: 'unchanged', since: live });
+  const one = world(t, { wrangler, workers: { 'example-one': inStep, 'example-two': byHand } });
+  assert.deepEqual(await one.run(), { state: 'deployed' });
+  assert.equal(one.uploads.length, 2);
+});
+
 test('the first deploy of a Worker deployed by hand needs the adoption entry and runs', async t => {
   const byHand = { versions: [version('v1', 1, { message: null })] };
   const refused = world(t, byHand);
@@ -210,11 +267,20 @@ function api(t, { head = sha } = {}) {
 }
 const env = (box, extra = {}) => ({ PAYLOAD_JSON: JSON.stringify(folderPayload()), GH_TOKEN: 't', GITHUB_OUTPUT: box.path('output'), ...extra });
 
-test('plan reads the folder\'s config, and leaves a moved main to the deploy to report', async t => {
+test('plan reads the folder\'s config at the head of main', async t => {
   const box = scratch(t);
-  api(t, { head: 'b'.repeat(40) });
+  api(t);
   await main('plan', env(box));
   assert.equal(readFileSync(box.path('output'), 'utf8'), 'wrangler_version=4.176.0\n');
+});
+
+// Only main's head is ever checked out and built.
+test('plan ends a commit main has left as superseded, before reading any of it', async t => {
+  const box = scratch(t);
+  const calls = api(t, { head: 'b'.repeat(40) });
+  await main('plan', env(box));
+  assert.equal(readFileSync(box.path('output'), 'utf8'), 'superseded=true\n');
+  assert.equal(calls.some(call => call.path.includes('/contents/')), false);
 });
 
 test('each folder has its own commit status, and a skip says so', async t => {
@@ -257,6 +323,16 @@ test('the runner\'s own status never asks for another deploy', () => {
   const trigger = read('.github/workflows/service-deploy-trigger.yml');
   const condition = trigger.split('\n    if: >-\n')[1].split('\n    runs-on')[0];
   assert.match(condition, /github\.event\.state == 'success' && !startsWith\(github\.event\.context, 'service-deploy\/'\)\)/);
+});
+
+test('a superseded folder run starts no build and no deploy, and says so', () => {
+  const runner = read('.github/workflows/service-deploy-runner.yml');
+  const job = name => runner.split(`\n  ${name}:\n`)[1].split(/\n {2}[a-z]+:\n/)[0];
+  assert.match(job('plan'), /superseded: \$\{\{ steps\.plan\.outputs\.superseded \}\}/);
+  assert.match(job('build'), /\n {4}if: needs\.plan\.outputs\.superseded != 'true'\n/);
+  assert.match(job('deploy'), /needs: \[plan, build\]/);
+  assert.match(job('report'), /STATUS_STATE: \$\{\{ \(needs\.plan\.outputs\.superseded == 'true' \|\| needs\.deploy\.result == 'success'\) && 'success' \|\| 'failure' \}\}/);
+  assert.match(job('report'), /DEPLOY_STATE: \$\{\{ needs\.plan\.outputs\.superseded == 'true' && 'superseded' \|\| needs\.deploy\.outputs\.state \}\}/);
 });
 
 test('the runner passes the skip on, and only a folder run may read statuses', () => {

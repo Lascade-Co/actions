@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { build } from './build.mjs';
 import { plan, uploadConfig, validatePayload } from './contract.mjs';
@@ -100,6 +101,32 @@ test('the build reads the folder\'s config, may import from the repo, and record
   assert.deepEqual(args.slice(-2), ['--env', 'production']);
   assert.equal(options.cwd, box.path('app'));
   assert.deepEqual(manifest.bundled, ['example-helper/index.ts', 'lib/other.js', 'shared/auth.js']);
+});
+
+// Text, HTML, SQL and wasm imports are not in Wrangler's list of inputs.
+test('a module Wrangler copies beside the entry counts as bundled, wherever it came from', t => {
+  const box = scratch(t);
+  for (const [path, content] of Object.entries({
+    'app/example-helper/wrangler.jsonc': 'x', 'app/example-helper/index.ts': 'x', 'app/shared/auth.js': 'x',
+    'app/prompts/system.txt': 'prompt', 'app/copy/system.txt': 'prompt', 'app/other/system.txt': 'different',
+    'app/node_modules/dep/system.txt': 'prompt', 'app/sql/one.sql': 'select 1',
+  })) box.write(path, content);
+  const wrangler = folderConfig();
+  build(make(wrangler), wrangler, {
+    appRoot: box.path('app'), bundleRoot: box.path('bundle'), env: {},
+    execute: (command, args) => {
+      const out = args[args.indexOf('--outdir') + 1];
+      mkdirSync(out, { recursive: true });
+      writeFileSync(join(out, 'index.js'), 'export default {};');
+      for (const [name, content] of [['system.txt', 'prompt'], ['one.sql', 'select 1']]) {
+        writeFileSync(join(out, `${createHash('sha1').update(content).digest('hex')}-${name}`), content);
+      }
+      writeMeta(args, ['index.js'], ['index.ts']);
+    },
+  });
+  // Two files with the same bytes: either may be the source, so both count.
+  assert.deepEqual(JSON.parse(readFileSync(box.path('bundle/manifest.json'), 'utf8')).bundled,
+    ['copy/system.txt', 'example-helper/index.ts', 'prompts/system.txt', 'sql/one.sql']);
 });
 
 test('nothing outside the repo gets in, and the folder and watched paths are real', t => {

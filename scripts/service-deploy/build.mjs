@@ -29,17 +29,19 @@ export function filesUnder(root, label) {
   return found.sort();
 }
 
-// The SHA-1 of every regular file of the repo with one of these names. Links are
-// not followed: what they point at is found where it really is, or not at all.
+// Every regular file of the repo with one of these names, by `<sha1>-<name>`.
+// Links are not followed: what they point at is found where it really is, or not
+// at all. Several files can have the same bytes and name.
 function hashesInRepo(root, names) {
-  const found = new Set();
+  const found = new Map();
   const walk = directory => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) {
         if (entry.name !== '.wrangler') walk(path);
       } else if (entry.isFile() && names.has(entry.name)) {
-        found.add(`${createHash('sha1').update(readFileSync(path)).digest('hex')}-${entry.name}`);
+        const key = `${createHash('sha1').update(readFileSync(path)).digest('hex')}-${entry.name}`;
+        found.set(key, [...found.get(key) ?? [], relative(root, path).split(sep).join('/')]);
       }
     }
   };
@@ -99,7 +101,7 @@ function checkSources(appRoot, folder, out, metafile) {
   const own = hashesInRepo(root, new Set(modules.map(file => file.slice(41))));
   const foreign = modules.filter(file => !own.has(file));
   assert(foreign.length === 0, `The build would bundle a file from outside the repo: ${foreign.map(file => file.slice(41)).join(', ')}`);
-  return bundled;
+  return [...bundled, ...modules.flatMap(file => own.get(file)).filter(path => !path.split('/').includes('node_modules'))];
 }
 
 const credential = /^(?:CLOUDFLARE_|INFISICAL_|GH_TOKEN$|GITHUB_TOKEN$|REPO_AGE_KEY$)/;
