@@ -8,7 +8,8 @@ import { join, posix } from 'node:path';
 import { applyStagingChoice, dispatchTarget, prepare, stagingChoice, validateDispatch } from './config.mjs';
 import { projectFromSource } from './source.mjs';
 import { deploy, deploymentArgs, isCurrent, previewCommentBody } from './deploy.mjs';
-import { nextDeployedPull } from './shared-preview.mjs';
+import { nextDeployedPull, readPreview } from './shared-preview.mjs';
+import { stagingAccess, usesStagingAccess } from './staging-access.mjs';
 
 const repo = 'Lascade-Co/example-web';
 const sha = 'a'.repeat(40), other = 'b'.repeat(40), mainSha = 'c'.repeat(40), baseSha = 'd'.repeat(40);
@@ -40,7 +41,7 @@ const showing = (number, run, { secrets = ['APP_SECRET'], message = `${repo}${nu
 });
 
 // GitHub, Cloudflare and Wrangler for one deploy. `latest`: what staging shows before.
-async function runDeploy(t, plan, { pulls = [pull(42)], latest, workflow = caller, urls = ['https://staging-example-web.example.workers.dev', 'https://staging.www.example.com'], runId = 500, head = mainSha, onUpload = () => {} } = {}) {
+async function runDeploy(t, plan, { pulls = [pull(42)], latest, workflow = caller, urls = ['https://staging-example-web.example.workers.dev', 'https://staging.www.example.com'], runId = 500, head = mainSha, baseWrangler = wrangler, onUpload = () => {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'vinext-shared-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bundleRoot = join(root, 'bundle'), envFile = join(root, 'infisical.json');
@@ -65,7 +66,7 @@ async function runDeploy(t, plan, { pulls = [pull(42)], latest, workflow = calle
     const number = /\/pulls\/(\d+)$/.exec(path)?.[1];
     if (number) return pulls.find(item => item.number === Number(number)) ?? assert.fail(path);
     if (path === `/repos/${repo}/commits/main`) return { sha: head };
-    if (path === `/repos/${repo}/contents/wrangler.jsonc?ref=${baseSha}`) return file(JSON.stringify(wrangler));
+    if (path === `/repos/${repo}/contents/wrangler.jsonc?ref=${baseSha}`) return file(JSON.stringify(baseWrangler));
     if (path === `/repos/${repo}/contents/.github/workflows?ref=${head}`) return [{ type: 'file', name: 'deploy.yml' }];
     if (path === `/repos/${repo}/contents/.github/workflows/deploy.yml?ref=${head}`) return file(workflow);
     return assert.fail(`Unexpected GitHub path: ${path}`);
@@ -205,11 +206,45 @@ test('the next pull request replaces a closed one', async t => {
 test('a choice that time has overtaken uploads nothing', async t => {
   const moved = await runDeploy(t, showMain(), { head: other });
   assert.deepEqual([moved.result, moved.calls], [{ state: 'superseded' }, []]);
-  const pushed = await runDeploy(t, showPull(), { pulls: [pull(42, { head: { sha: other, repo: { full_name: repo } } })] });
-  assert.deepEqual([pushed.result, pushed.calls], [{ state: 'superseded' }, []]);
   const github = item => async () => item;
   assert.equal(await isCurrent(showPull(), github(pull(42))), true);
   assert.equal(await isCurrent(showPull(), github(pull(42, { state: 'closed' }))), false);
+});
+
+test('a chosen pull request that changed is a failure, as a closed one may still be up', async t => {
+  const changes = { pushed: { head: { sha: other, repo: { full_name: repo } } }, draft: { draft: true }, closed: { state: 'closed' }, 'other base': { base: { ...pull(42).base, ref: 'dev' } } };
+  for (const [name, change] of Object.entries(changes)) {
+    const { result, calls } = await runDeploy(t, showPull(), { latest: showing(7, 1), pulls: [pull(42, change), pull(7, { state: 'closed' })] });
+    assert.match(result.error ?? '', /#42 changed .* by hand on main/, name);
+    assert.deepEqual(calls, [], name);
+  }
+  // Nothing is stale when an open one is up.
+  const kept = await runDeploy(t, showPull(), { latest: showing(7, 1), pulls: [pull(42, { draft: true }), pull(7)] });
+  assert.deepEqual(kept.result, { state: 'kept', shown: 7 });
+});
+
+test('a pull request that takes over stays on the Worker main deploys to', async t => {
+  for (const change of [{ name: 'another-web' }, { account_id: 'f'.repeat(32) }]) {
+    const { result, calls } = await runDeploy(t, showPull(), { baseWrangler: { ...wrangler, ...change } });
+    assert.match(result.error ?? '', /must use the Worker and account its base branch deploys to/);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('the staging login token goes to the shared Preview too', () => {
+  const token = { STAGING_ACCESS_CLIENT_ID: 'id', STAGING_ACCESS_CLIENT_SECRET: 'secret' };
+  for (const plan of [showMain(), showPull()]) {
+    assert.equal(usesStagingAccess(plan), true);
+    assert.deepEqual(stagingAccess(plan, token), token);
+  }
+});
+
+test('only a caller that asks for it may read a Preview that shows main', async () => {
+  const latest = showing(undefined, 1);
+  const cloudflare = async path => path.endsWith('/latest') ? latest : { id: 'p' };
+  const info = { repo, account_id: account, worker: 'example-web' };
+  await assert.rejects(readPreview(info, cloudflare), /left alone/);
+  assert.deepEqual((await readPreview(info, cloudflare, { main: true })).shown, { number: undefined, run: 1 });
 });
 
 test('a Preview holding a secret that is no longer sent is made again; the staging login\'s token is not one', async t => {
@@ -288,15 +323,32 @@ test('CLI chooses main or the next pull request, and later jobs refuse to go wit
 
 test('CLI reports a refresh under its own status, on the commit it chose', async t => {
   const env = { PAYLOAD_JSON: JSON.stringify(refresh), STAGING_CHOICE: stagingChoice(mainSha), STATUS_STATE: 'success', DEPLOY_STATE: 'kept', STATUS_URL: 'https://ci.lascade.com/?repo=actions&run=1&attempt=1' };
-  const { bodies } = await cli(t, 'status', env, () => ({}));
+  const respond = url => url.pathname.endsWith('/commits/main') ? { sha: mainSha } : {};
+  const { bodies } = await cli(t, 'status', env, respond);
+  assert.equal(bodies.length, 1);
   assert.equal(bodies[0][0], `/repos/${repo}/statuses/${mainSha}`);
   assert.equal(bodies[0][1].context, 'vinext/shared-staging');
   assert.match(bodies[0][1].description, /keeps showing/);
   assert.equal(bodies[0][1].target_url, env.STATUS_URL);
   // A pull request that takes over is told on its own commit, with the address.
-  const next = await cli(t, 'status', { ...env, STAGING_CHOICE: stagingChoice(sha, 42), DEPLOY_STATE: 'deployed', STAGING_URL: 'https://staging.www.example.com' }, () => ({}));
-  assert.equal(next.bodies[0][0], `/repos/${repo}/statuses/${sha}`);
-  assert.deepEqual([next.bodies[0][1].description, next.bodies[0][1].target_url], ['Staging shows #42', 'https://staging.www.example.com']);
+  const next = await cli(t, 'status', { ...env, STAGING_CHOICE: stagingChoice(sha, 42), DEPLOY_STATE: 'deployed', STAGING_URL: 'https://staging.www.example.com' }, respond);
+  assert.deepEqual(next.bodies.map(([path]) => path), [sha, mainSha].map(commit => `/repos/${repo}/statuses/${commit}`));
+  for (const [, body] of next.bodies) assert.deepEqual([body.description, body.target_url], ['Staging shows #42', 'https://staging.www.example.com']);
+  // Pending goes only where the result is sure to follow.
+  const pending = await cli(t, 'status', { ...env, STAGING_CHOICE: stagingChoice(sha, 42), STATUS_STATE: 'pending', DEPLOY_STATE: '' }, respond);
+  assert.deepEqual(pending.bodies.map(([path]) => path), [`/repos/${repo}/statuses/${sha}`]);
+  // Before a choice was made, the failure is on main.
+  const early = await cli(t, 'status', { ...env, STAGING_CHOICE: '', STATUS_STATE: 'failure', DEPLOY_STATE: '' }, respond);
+  assert.deepEqual(early.bodies.map(([path, body]) => [path, body.state]), [[`/repos/${repo}/statuses/${mainSha}`, 'failure']]);
+});
+
+test('CLI verify-source refuses a pull request that would take staging to another Worker', async t => {
+  const respond = config => url => url.pathname.endsWith('/pulls/42') ? pull(42) : url.pathname.endsWith('/contents/wrangler.jsonc') ? file(JSON.stringify(config)) : assert.fail(String(url));
+  const env = { PLAN_JSON: JSON.stringify(showPull()) };
+  assert.equal((await cli(t, 'verify-source', env, respond(wrangler))).code, undefined);
+  const refused = await cli(t, 'verify-source', env, respond({ ...wrangler, name: 'another-web' }));
+  assert.equal(refused.code, 1);
+  assert.match(refused.errors.join('\n'), /must use the Worker and account/);
 });
 
 const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
@@ -322,6 +374,27 @@ test('the step that can deploy production never takes a shared or pull request p
   const steps = read('.github/workflows/vinext-deploy-runner.yml').split(/^ {6}- /m).filter(step => /cli\.mjs deploy\n/.test(step));
   assert.deepEqual(steps.map(step => /DEPLOY_TARGETS: (.*)\n/.exec(step)[1]), ['production,staging', 'pr,shared']);
   assert.match(steps[0], /if: .*!contains\(fromJSON\('\["pr","shared"\]'\), fromJSON\(steps\.prepare\.outputs\.plan\)\.target\)/);
+});
+
+test('a run whose staging part failed ends red, after its status and comment', () => {
+  const steps = read('.github/workflows/vinext-deploy-runner.yml').split(/^ {6}- /m);
+  const at = pattern => { const found = steps.findIndex(step => pattern.test(step)); assert.ok(found >= 0, String(pattern)); return found; };
+  const fail = at(/^name: Fail the run if the shared staging Preview was not updated\n/);
+  assert.match(steps[fail], /if: \$\{\{ steps\.deploy_pr\.outputs\.staging_state == 'failed' \}\}/);
+  assert.match(steps[fail], /exit 1\n/);
+  assert.ok(fail > at(/^name: Report final deployment status/) && fail > at(/^name: Report the PR Preview in its pull request comment/));
+});
+
+test('a refresh may read pull requests in every job that asks about them, and reports a failure of its first job', () => {
+  const runner = read('.github/workflows/vinext-deploy-runner.yml');
+  const jobs = runner.split(/^ {2}(?=[a-z-]+:\n)/m);
+  for (const name of ['prepare', 'build', 'deploy']) {
+    const permission = /permission-pull-requests: (.*)\n/.exec(jobs.find(job => job.startsWith(`${name}:`)))[1];
+    assert.match(permission, /client_payload\.staging\)? && 'read' \|\| ''/, name);
+  }
+  const step = runner.split(/^ {6}- /m).find(found => found.startsWith('name: Report a shared staging preparation failure'));
+  assert.match(step, /if: \$\{\{ failure\(\) && github\.event\.client_payload\.staging && !github\.event\.client_payload\.pr_number && steps\.status-token\.outcome == 'success' \}\}/);
+  assert.match(step, /STATUS_STATE: failure\n[^]*cli\.mjs status\n/);
 });
 
 test('the trigger mentions staging in a request only when the caller asked for it', () => {

@@ -129,7 +129,11 @@ try {
         target_url: (shared && env.STAGING_URL) || env.STATUS_URL,
         description: shared ?? (env.DEPLOY_STATE === 'superseded' ? 'Superseded by a newer commit' : `Central Vinext deployment: ${env.STATUS_STATE}`),
       };
-      await request(`https://api.github.com/repos/${plan.repo}/statuses/${plan.sha}`, env.GH_TOKEN, { method: 'POST', body: JSON.stringify(body) });
+      // How a refresh ended is on main too, where people look: what it chose may be
+      // a pull request's commit, or nothing yet. Pending is only on that commit.
+      const commits = new Set(plan.target === 'shared' && !env.STAGING_CHOICE ? [] : [plan.sha]);
+      if (plan.target === 'shared' && env.STATUS_STATE !== 'pending') commits.add((await github(`/repos/${plan.repo}/commits/main`)).sha);
+      for (const commit of commits) await request(`https://api.github.com/repos/${plan.repo}/statuses/${commit}`, env.GH_TOKEN, { method: 'POST', body: JSON.stringify(body) });
     } else if (command === 'comment') {
       assert(plan.target === 'pr', 'Only PR Previews have a PR comment');
       const result = env.DEPLOY_STATE === 'superseded' ? 'superseded' : env.STATUS_STATE === 'success' ? 'deployed' : 'failed';

@@ -282,12 +282,19 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
   if (access) config = { ...wrapEntry(configPath, config), secrets: { required: previewSecrets } };
   else if (usesStagingAccess(plan)) console.log('No staging access token is configured; this Preview cannot reach staging sites behind the login');
   writeFileSync(configPath, JSON.stringify(config));
-  if (!await isCurrent(plan, github)) return { state: 'superseded' };
+  // A shared plan is checked in deployShared, once it is known what is shown.
+  if (plan.target !== 'shared' && !await isCurrent(plan, github)) return { state: 'superseded' };
   // An unmerged PR's SQL never runs; prepare already refuses PR plans with migrations.
   const migrated = ['pr', 'shared'].includes(plan.target) ? false : applyD1Migrations(plan, { bundleRoot, wranglerBin, env, execute });
   if (migrated && !await isCurrent(plan, github)) return { state: 'superseded' };
   const native = { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId };
-  if (plan.target === 'shared') return deployShared(plan, native);
+  if (plan.target === 'shared') {
+    const result = await deployShared(plan, native);
+    // For main a newer push asks again. Nothing does for a pull request, and a
+    // closed one may still be up.
+    assert(result.state !== 'superseded' || !plan.shown_pr, `#${plan.shown_pr} changed before it could take over, so staging was not updated. If its own run does not put it there, run the workflow by hand on main`);
+    return result;
+  }
   if (plan.target === 'pr' && plan.staging) {
     const result = await deployNative(plan, native);
     if (result.state !== 'deployed') return result;

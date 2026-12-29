@@ -151,18 +151,32 @@ for each push to `main`, and for each pull request into `main` closed unmerged.
 That build also runs when it turns out that staging keeps what it shows.
 
 **Setup.** The site needs a `previews` block and no D1 `migrations_dir` in it, as
-for `pr_previews`. Turn Preview on for the custom domain (`previews_enabled`)
-before merging `staging: true`. Unlike for a service, `preview_urls` stays `true`.
-Those Previews are public unless Cloudflare Access covers them.
+for `pr_previews`. Before merging `staging: true`, turn Preview on for the custom domain
+(`previews_enabled`): in Cloudflare, Workers & Pages, the Worker, its **Domains**
+tab. Unlike for a service, `preview_urls` stays `true`.
+
+A site on the shared web base needs web base release 2 first. Its checks allow only
+known edits to `deploy.yml`, and `staging: true` is one of them from that release on.
+
+Previews on a custom domain differ from those on `workers.dev`:
+
+- They are public unless Cloudflare Access covers them, and Cloudflare adds no
+  `X-Robots-Tag: noindex` to them. Keep them behind the login.
+- `staging.www.example.com` is under `www.example.com`, so the browser sends it every
+  cookie that production sets with a `Domain` of that name or a parent. A cookie
+  staging sets with such a `Domain` reaches production too. Set session cookies
+  without `Domain`.
 
 `main` switches it on: until the workflow file there calls this trigger with
 `staging: true`, a pull request that adds the line gets only its own Preview.
 
 **When something fails.** A pull request's own Preview and its `vinext/preview`
 status stand even if the staging part fails; the comment says so and the run ends
-as failed. The other updates report `vinext/shared-staging` on the commit they
-chose. If one fails, staging keeps what it showed, a closed pull request
-included: run the workflow by hand on `main`. A Preview named `staging` that does
+as failed. The other updates report `vinext/shared-staging` on the head of `main`,
+and on the pull request's commit if they chose one. If one fails, staging keeps
+what it showed, a closed pull request included: run the workflow by hand on
+`main`. It also fails when the chosen pull request is pushed to, closed, made a
+draft or given another base before the upload. A Preview named `staging` that does
 not say what it shows is left alone: delete it by hand. One that holds a secret
 Infisical no longer has is deleted and made again in the same run.
 

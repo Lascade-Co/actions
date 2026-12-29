@@ -109,6 +109,7 @@ jobs:
       - name: Mark source commit deployment pending
         env:
           PLAN_JSON: ${{ steps.prepare.outputs.plan }}
+          STAGING_CHOICE: ${{ steps.choose.outputs.choice }}
           GH_TOKEN: ${{ steps.status-token.outputs.token }}
           STATUS_STATE: pending
           STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
@@ -132,6 +133,17 @@ jobs:
         run: |
           node control/scripts/vinext/cli.mjs status
           node control/scripts/vinext/cli.mjs comment
+
+      - name: Report a shared staging preparation failure
+        if: ${{ failure() && github.event.client_payload.staging && !github.event.client_payload.pr_number && steps.status-token.outcome == 'success' }}
+        env:
+          PLAN_JSON: ${{ steps.prepare.outputs.plan }}
+          PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
+          STAGING_CHOICE: ${{ steps.choose.outputs.choice }}
+          GH_TOKEN: ${{ steps.status-token.outputs.token }}
+          STATUS_STATE: failure
+          STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
+        run: node control/scripts/vinext/cli.mjs status
 
       - name: Upload sealed log
         if: always()
