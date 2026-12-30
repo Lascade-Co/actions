@@ -231,6 +231,17 @@ test('the first deploy replaces the placeholder; a secret no longer sent is take
   assert.equal((await run(half, showMain())).state, 'kept');
 });
 
+test('a pull request that is gone takes no secret away, and one that goes meanwhile is not deployed', async t => {
+  const secrets = ['OLD_SECRET'], shown = { number: 42, run: 1 };
+  const close = state => { state.pulls = [pull(42, { state: 'closed' })]; };
+  const gone = world(t, { shown, secrets, on: ({ path, state }) => { if (path?.endsWith('/schedules')) close(state); } });
+  assert.equal((await run(gone, forPull())).staging_state, 'superseded');
+  assert.deepEqual(gone.calls, [`preview pr-42 to ${stage}`]);
+  const going = world(t, { shown, secrets, on: ({ command, state }) => { if (command?.[0] === 'secret') close(state); } });
+  assert.equal((await run(going, forPull())).staging_state, 'superseded');
+  assert.deepEqual(going.calls, [`preview pr-42 to ${stage}`, `secret delete OLD_SECRET on ${stage}`]);
+});
+
 test('without an Infisical project there is nothing secret to send', async t => {
   const plan = planFor({ ...prPayload, project_slug: '' }, wrangler({ previews: {}, env: { staging: { name: live }, production: { name: live } }, r2_buckets: undefined, images: undefined }), {});
   const bare = { name: live, account_id: account, previews: {}, env: { staging: {}, production: {} } };

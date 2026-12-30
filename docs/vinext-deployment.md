@@ -12,6 +12,8 @@ No project registry or deployment manifest is stored here.
 | `dev` without source `previews` block | `staging` | `staging` | Upload a version with preview alias `dev` |
 | `main` | `production` | `prod` | Deploy the active production version |
 
+A site with a [staging Worker](#the-staging-worker) gets its Previews there.
+
 A main-only project omits `staging` in `wrangler.jsonc` and triggers only on
 `main`. The branch selects the environment; the dispatch cannot override it.
 
@@ -99,8 +101,8 @@ runner does not create services or change their network connectivity.
 ## Staging sites behind the login
 
 Our staging sites (`https://staging-*.lascade.com`) sit behind a Cloudflare
-Access login. The runner lets native Previews (`stg` and `pr-<N>`) reach them
-from server-side code, with no change in the app:
+Access login. The runner lets native Previews (`stg` and `pr-<N>`) and staging
+Workers reach them from server-side code, with no change in the app:
 
 - The deploy step adds one central Access service token as the runtime secrets
   `STAGING_ACCESS_CLIENT_ID` and `STAGING_ACCESS_CLIENT_SECRET`. A project must
@@ -128,9 +130,64 @@ older check would refuse them.
 The staging site must also accept the token, which is set where its access rules
 are kept. A login page in place of an API response means it doesn't.
 
+## The staging Worker
+
+A site can have a second Worker, `<worker>-staging`, on its own custom domain
+`staging.<domain>`, where `<domain>` is the site's address without `www.`. It is made
+outside this repository, with a placeholder on it. The runner uses it as soon as the
+deploy token can reach it: no input, and no change in the site.
+
+| Address | Shows |
+| --- | --- |
+| `pr-<N>.staging.<domain>` | pull request `N`, a Preview of the staging Worker |
+| `staging.<domain>` | the newest pull request into `main`, or `main` when none is open: the staging Worker's own deploy |
+| `stg.staging.<domain>` | `dev`, if the site still has it |
+
+Each run asks Cloudflare for the staging Worker. If the answer is 403 or 404, the site
+is not switched: the run takes the path described under
+[Shared staging Preview](#shared-staging-preview), and its log says so. Any other error
+stops the run.
+
+- **Which pull request is shown** follows the table there, and the newest run wins. It
+  is read from the staging Worker's active version. A pull request gets this only if
+  its caller has `pr_previews: true`. `staging: true` is accepted and does nothing.
+- **`main` on staging.** Every site asks for a refresh when `main` moves or a pull
+  request into it closes unmerged. The run ends before its build if the site has no
+  staging Worker, no `previews` block on `main`, or D1 `migrations_dir` in that block.
+- **What it may use.** The staging Worker gets the values and bindings of `previews`
+  and nothing else from `wrangler.jsonc`, at the top level and under `previews`. For
+  logs, put `observability` in `previews`. A binding to the site's own Worker becomes
+  one to the staging Worker.
+- **What never runs there:** schedules, queue consumers, routes and tail consumers are
+  left out, and a staging Worker that has a schedule is refused. `previews` may not
+  name a Workflow or a Durable Object class of the site's own.
+- **Secrets** are the Infisical `staging` values and the staging access token. One that
+  is no longer sent is deleted from the staging Worker before the next deploy.
+- **The live Worker** is written only by `main`'s own deploy. The other runs compare its
+  active deployment before and after, and fail on a change. `main`'s deploy sets
+  `workers_dev` and `preview_urls` to `false`, whatever `wrangler.jsonc` says.
+- **A Worker of that name that is not this site's** is refused: its versions name
+  another repo, or name none and have bindings.
+
+The addresses open only on a device with our WARP. A new address may need some minutes
+for its certificate; the pull request comment says so, and the run does not wait.
+
+**Switching over.** Open pull requests move with their next run. Previews from before
+stay on the live Worker, without an address once `main` has deployed. Closing a pull
+request deletes its `pr-<N>` on both Workers. Delete the others by hand:
+
+```sh
+wrangler preview delete --name staging --worker-name <worker>
+wrangler preview delete --name stg --worker-name <worker>
+```
+
+**Going back.** Without the staging Worker, or without the token's access to it, the
+next runs take the earlier path again. That path needs `preview_urls: true` in
+`wrangler.jsonc` and one deploy of `main`, which switches the addresses on again.
+
 ## Shared staging Preview
 
-`staging: true` gives a site one stable staging address,
+For a site without a staging Worker. `staging: true` gives a site one stable staging address,
 `staging.<production address>`, for links that must keep working, such as those
 in emails. It is the same input as for
 [services](service-deployment.md#shared-staging-preview): one Worker Preview named
