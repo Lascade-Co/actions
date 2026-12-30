@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { projectFromSource } from './source.mjs';
 import { prepare, sanitizeConfig } from './config.mjs';
-import { validateBundle } from './build.mjs';
+import { deploy } from './deploy.mjs';
+import { stageD1Migrations, validateBundle } from './build.mjs';
 
 const payload = {
   repo: 'Lascade-Co/example-web', branch: 'main', sha: 'a'.repeat(40),
@@ -125,4 +126,45 @@ test('native Preview D1 omits local migration paths in base and Preview configur
     };
     assert.throws(() => sanitizeConfig(changed, plan), /Generated Preview configuration differs from source/, key);
   }
+});
+
+for (const mode of ['alias', 'native']) test(`production checks active and latest versions before D1 (${mode})`, async () => {
+  const { plan, config } = fixture();
+  if (mode === 'native') {
+    plan.project.preview_mode = mode;
+    plan.project.preview_config = config.previews = {};
+    plan.project.environments.staging = { bindings: {} };
+  }
+  const root = mkdtempSync(join(tmpdir(), 'vinext-d1-'));
+  try {
+    const bundleRoot = join(root, 'bundle'), envFile = join(root, 'runtime.json');
+    mkdirSync(join(bundleRoot, 'server'), { recursive: true });
+    mkdirSync(join(bundleRoot, 'client'));
+    mkdirSync(join(root, 'migrations'));
+    writeFileSync(join(root, 'migrations/0001.sql'), 'SELECT 1;');
+    stageD1Migrations(root, bundleRoot, plan);
+    writeFileSync(envFile, '{}');
+    writeFileSync(join(bundleRoot, 'server/index.mjs'), 'export default {};');
+    writeFileSync(join(bundleRoot, 'server/wrangler.json'), JSON.stringify(config));
+    writeFileSync(join(bundleRoot, 'vinext-release.json'), JSON.stringify({
+      repo: plan.repo, sha: plan.sha, target: plan.target, worker: plan.project.worker_name,
+    }));
+    const calls = [];
+    const options = {
+      bundleRoot, envFile, wranglerBin: 'mock', env: {},
+      execute: (_, args) => calls.push(args[1]),
+      github: async () => ({ sha: calls.length ? 'b'.repeat(40) : plan.sha }),
+      cloudflare: async path => {
+        if (path.endsWith('/deployments')) return { deployments: [{ versions: [{ version_id: 'active' }] }] };
+        if (path.includes('/versions?')) return { items: path.endsWith('page=1') ? [{ id: 'latest', metadata: { created_on: '2026-01-01' } }] : [] };
+        return { resources: { bindings: path.endsWith('/active') ? [{ name: 'OTHER', type: 'secret_text' }] : [] } };
+      },
+    };
+    await assert.rejects(deploy(plan, options), /Unexpected remote secrets/);
+    assert.deepEqual(calls, []);
+    plan.project.runtime_secrets = ['OTHER'];
+    writeFileSync(envFile, '{"OTHER":"fixture"}');
+    assert.deepEqual(await deploy(plan, options), { state: 'superseded' });
+    assert.deepEqual(calls, ['d1']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

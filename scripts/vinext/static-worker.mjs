@@ -54,10 +54,8 @@ export function companionConfig(plan, assetsDirectory) {
 // Deploys the static companion from an isolated config. Wrangler is pointed at a
 // temporary config in an empty working directory, so it can never discover the
 // application's configuration in the bundle.
-export function deployStaticWorker(plan, { bundleRoot, wranglerBin, env, execute }) {
+export function deployStaticWorker(plan, { assets, wranglerBin, env, execute }) {
   const name = staticWorkerName(plan);
-  assert(name, 'No static companion Worker is enabled for this deployment');
-  const assets = validateStaticWorker(bundleRoot);
   const childEnv = { ...env };
   for (const key of Object.keys(childEnv)) if (key === 'CLOUDFLARE_ENV' || key.startsWith('WRANGLER_CI_')) delete childEnv[key];
   const directory = mkdtempSync(join(tmpdir(), 'vinext-static-worker-'));

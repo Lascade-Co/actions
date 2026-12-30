@@ -174,8 +174,9 @@ export async function deployNative(plan, { configPath, secrets, previewSecrets, 
     // A PR head branch may be long or contain `/`; the PR number is a safe tag.
     const tag = plan.target === 'shared' ? runTag(runId, randomUUID()) : `${plan.target === 'pr' ? `pr-${plan.pr_number}` : plan.branch}-${randomUUID()}`;
     const childEnv = cloudflareEnvironment(plan, env);
+    const args = deploymentArgs(plan, configPath, secretsPath, tag);
     if (!await beforeApp(childEnv)) return { state: 'superseded' };
-    execute(process.execPath, [wranglerBin, ...deploymentArgs(plan, configPath, secretsPath, tag)], {
+    execute(process.execPath, [wranglerBin, ...args], {
       cwd: dirname(configPath), env: childEnv,
       ...(nativePreview ? { stdio: ['ignore', 'ignore', 'inherit'] } : {}),
     });
@@ -271,14 +272,17 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
   const { configPath } = bundle;
   validateD1Migrations(bundleRoot, plan);
   // A source that opted in to a static companion Worker must stage its assets.
-  if (staticWorkerName(plan)) validateStaticWorker(bundleRoot);
+  const assets = staticWorkerName(plan) && validateStaticWorker(bundleRoot);
   // Freshness is checked right before the app upload. When the source opted in
   // (production only), the static companion deploys first and freshness is
   // checked again, so a superseded release never reaches the app Worker.
   const beforeApp = async childEnv => {
     if (!await isCurrent(plan, github)) return false;
-    if (!staticWorkerName(plan)) return true;
-    deployStaticWorker(plan, { bundleRoot, wranglerBin, env: childEnv, execute });
+    // Both production paths have inspected the remote versions at this point.
+    if (plan.target === 'production' && applyD1Migrations(plan, { bundleRoot, wranglerBin, env, execute }) &&
+        !await isCurrent(plan, github)) return false;
+    if (!assets) return true;
+    deployStaticWorker(plan, { assets, wranglerBin, env: childEnv, execute });
     return isCurrent(plan, github);
   };
   // Re-sanitize on the clean runner, not just in the application build job.
@@ -290,7 +294,7 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
   // A shared plan is checked in deployShared, once it is known what is shown.
   if (plan.target !== 'shared' && !await isCurrent(plan, github)) return { state: 'superseded' };
   // An unmerged PR's SQL never runs; prepare already refuses PR plans with migrations.
-  const migrated = ['pr', 'shared'].includes(plan.target) ? false : applyD1Migrations(plan, { bundleRoot, wranglerBin, env, execute });
+  const migrated = plan.target === 'staging' && applyD1Migrations(plan, { bundleRoot, wranglerBin, env, execute });
   if (migrated && !await isCurrent(plan, github)) return { state: 'superseded' };
   const native = { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId };
   if (stagingDeploy && plan.target !== 'production' && plan.project.preview_mode === 'native') return stagingDeploy(plan, { ...native, config });
@@ -335,8 +339,9 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
     writeFileSync(secretsPath, JSON.stringify(secrets), { mode: 0o600, flag: 'wx' });
     const tag = `${plan.branch}-${randomUUID()}`;
     const childEnv = cloudflareEnvironment(plan, env);
+    const args = deploymentArgs(plan, configPath, secretsPath, tag);
     if (!await beforeApp(childEnv)) return { state: 'superseded' };
-    execute(process.execPath, [wranglerBin, ...deploymentArgs(plan, configPath, secretsPath, tag)], { cwd: dirname(configPath), env: childEnv });
+    execute(process.execPath, [wranglerBin, ...args], { cwd: dirname(configPath), env: childEnv });
     let uploaded;
     let afterVersions;
     for (let attempt = 0; attempt < 6; attempt++) {
