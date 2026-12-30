@@ -2,7 +2,7 @@
 // here is refused: the upload config is written from these lists alone.
 import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { assert, normalizeProjectSlug, resourceBindingNames } from '../vinext/config.mjs';
+import { assert, assertNoStagingKeyNames, normalizeProjectSlug, resourceBindingNames } from '../vinext/config.mjs';
 
 // The upload relies on this version's --strict and source map behaviour.
 const minimumWrangler = [4, 176, 0];
@@ -351,6 +351,7 @@ export function plan(payload, { pkg, wrangler }) {
     const settings = settingsFor(wrangler, env);
     validateSettings(settings, where, request.folder);
     if (request.staging) checkPreviews(settings);
+    assertNoStagingKeyNames([...bindingNames(settings), ...bindingNames(settings.previews ?? {}), ...settings.secrets?.required ?? []]);
     // Only these names are then taken from Infisical, so none arrives by surprise.
     if (request.project_slug && (request.folder || request.staging)) {
       const required = settings.secrets?.required;

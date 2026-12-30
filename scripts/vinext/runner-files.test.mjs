@@ -15,13 +15,10 @@ const runners = {
   'service-deploy-runner.yml': {
     entries: { plan: ['cli'], source: ['cli', 'handover'], build: ['cli', 'handover'], deploy: ['cli'], report: ['cli'] },
     folder: 'scripts/service-deploy',
-    // Read only to wrap a site's Preview, which no service has.
-    unused: ['scripts/vinext/staging-access-fetch.mjs'],
   },
   'vinext-deploy-runner.yml': {
     entries: { prepare: ['cli'], build: ['cli'], deploy: ['cli'], 'cleanup-source': ['cli'], cleanup: ['cli'] },
     folder: 'scripts/vinext',
-    unused: [],
   },
 };
 
@@ -57,14 +54,14 @@ function neededBy(entries) {
   return [...needed].sort();
 }
 
-for (const [workflow, { entries, folder, unused }] of Object.entries(runners)) {
+for (const [workflow, { entries, folder }] of Object.entries(runners)) {
   const jobs = jobsOf(workflow);
 
   test(`${workflow}: every job lists every file its scripts import`, () => {
     assert.deepEqual(Object.fromEntries(Object.entries(jobs).map(([job, found]) => [job, found.entries])),
       Object.fromEntries(Object.entries(entries).map(([job, names]) => [job, names.map(name => `${folder}/${name}.mjs`)])));
     // The lists are one and the same: what any of the jobs needs.
-    const all = neededBy(Object.values(jobs).flatMap(found => found.entries)).filter(path => !unused.includes(path));
+    const all = neededBy(Object.values(jobs).flatMap(found => found.entries));
     for (const [job, { list }] of Object.entries(jobs)) assert.deepEqual([...list].sort(), all, job);
   });
 

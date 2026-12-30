@@ -1,7 +1,8 @@
 // The staging Worker's name, whether a site has one, and the config it gets.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hasStagingWorker, provenStagingWorker, shownOnStaging, stagingConfig, stagingWorkerName } from './staging-worker.mjs';
+import { stagingKeyNames } from './config.mjs';
+import { hasStagingWorker, provenStagingWorker, shownOnStaging, stagingConfig, stagingKey, stagingWorkerName } from './staging-worker.mjs';
 
 const account = 'b'.repeat(32);
 const live = 'example-web';
@@ -216,4 +217,31 @@ test('a Worker that is not this site\'s staging is left alone', async () => {
 test('the names of the secrets it holds are read, on the active and the latest version', async () => {
   const { secrets } = await shown([[`${plan.repo}#7@${sha}`, 'run-50-abc']], [{ type: 'secret_text', name: 'B' }, { type: 'secret_key', name: 'A' }, { type: 'plain_text', name: 'C' }]);
   assert.deepEqual(secrets, ['A', 'B']);
+});
+
+test('a placeholder with only the staging key on it is still the placeholder, for production too', async () => {
+  const cloudflare = bindings => async path => (path.endsWith('/deployments') ? serving : path.includes('/versions?') ? { items: path.endsWith('&page=1') ? [{ id: 'v1', metadata: { created_on: '2026-01-01T00:00:00Z' } }] : [] } : { resources: { bindings } });
+  const key = stagingKeyNames.map(name => ({ type: 'secret_text', name }));
+  // Half a key is no reason either: production does not judge it.
+  for (const bindings of [key, key.slice(1)]) assert.equal(await provenStagingWorker(site, cloudflare(bindings), { log: () => {} }), true);
+  await assert.rejects(shownOnStaging({ ...site, worker: 'example-web-staging' }, cloudflare([...key, { type: 'kv_namespace', name: 'KV' }])), { code: 'not-ours' });
+});
+
+test('an answer about the key that says nothing stops the run, and a passing fault is asked again', async () => {
+  const seen = [];
+  const cloudflare = (...results) => async path => {
+    if (path.endsWith('/deployments')) return serving;
+    if (path.includes('/versions?')) return { items: path.endsWith('&page=1') ? [{ id: 'v1', metadata: { created_on: '2026-01-01T00:00:00Z' } }] : [] };
+    if (path.includes('/versions/')) return { resources: { bindings: [] } };
+    seen.push(path);
+    const result = results.length > 1 ? results.shift() : results[0];
+    if (typeof result === 'number') throw new Error(`API request failed (${result}) at ${path}`);
+    return result;
+  };
+  const { waited, pause } = pauses();
+  for (const odd of [null, undefined, [], 'x']) await assert.rejects(stagingKey(plan, { cloudflare: cloudflare(odd), pause }), /unexpected answer/);
+  await assert.rejects(stagingKey(plan, { cloudflare: cloudflare(403), pause }), /403/);
+  assert.deepEqual(waited, []);
+  assert.equal(await stagingKey(plan, { cloudflare: cloudflare(503, { id: 'w', previews_base_config: null }), pause }), false);
+  assert.deepEqual([waited, seen.at(-1)], [[500], `/accounts/${account}/workers/workers/example-web-staging`]);
 });

@@ -5,10 +5,10 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { applyStagingChoice, prepare, sanitizeConfig, stagingChoice } from './config.mjs';
+import { applyStagingChoice, prepare, sanitizeConfig, stagingChoice, stagingKeyNames } from './config.mjs';
 import { projectFromSource } from './source.mjs';
 import { deploy, previewCommentBody } from './deploy.mjs';
-import { deletePreviews, deployThroughStaging } from './staging-worker.mjs';
+import { deletePreviews, deployThroughStaging, stagingKey } from './staging-worker.mjs';
 
 const repo = 'Lascade-Co/example-web';
 const live = 'example-web', stage = 'example-web-staging';
@@ -42,7 +42,7 @@ const token = { STAGING_ACCESS_CLIENT_ID: 'access-id', STAGING_ACCESS_CLIENT_SEC
 
 // One account: the live Worker and its staging Worker, with versions (newest
 // first) and Previews. `calls` are the Wrangler commands that ran, in order.
-function world(t, { shown, secrets = ['APP_SECRET'], pulls = [pull(42)], head = mainSha, urls, schedules = [], queues = [], main = wrangler(), on = () => {} } = {}) {
+function world(t, { shown, secrets = ['APP_SECRET'], pulls = [pull(42)], head = mainSha, urls, base, held = [], schedules = [], queues = [], main = wrangler(), on = () => {} } = {}) {
   let clock = 1e12, serial = 0;
   const version = (message, tag, names, extra = {}) => ({
     id: `v${++serial}`, metadata: { created_on: new Date(clock += 1000).toISOString() },
@@ -56,12 +56,17 @@ function world(t, { shown, secrets = ['APP_SECRET'], pulls = [pull(42)], head = 
   // Made by the other tool: no message, no binding.
   workers[stage].versions = [version(undefined, undefined, [])];
   if (shown) workers[stage].versions.unshift(version(shown.message ?? label(shown.number), shown.tag ?? `run-${shown.run}-x`, secrets));
-  const state = { workers, pulls, head, calls: [], configs: [], sent: [], root: mkdtempSync(join(tmpdir(), 'vinext-staging-worker-')) };
+  // Written by the other tool, which gives the version no message.
+  if (held.length) workers[stage].versions.unshift(version(undefined, undefined, [...workers[stage].versions[0].resources.bindings.map(item => item.name), ...held]));
+  if (base) workers[stage].base = base;
+  const state = { workers, pulls, head, calls: [], configs: [], sent: [], args: [], root: mkdtempSync(join(tmpdir(), 'vinext-staging-worker-')) };
   t.after(() => rmSync(state.root, { recursive: true, force: true }));
   const missing = path => { throw new Error(`API request failed (404) at ${path}`); };
   state.cloudflare = async path => {
     on({ path, state });
     if (path.includes('/queues?')) return typeof queues === 'number' ? Promise.reject(new Error(`API request failed (${queues}) at ${path}`)) : path.endsWith('page=1') ? queues : [];
+    const whole = /\/workers\/workers\/([a-z0-9-]+)$/.exec(path)?.[1];
+    if (whole) return { id: 'w', name: whole, ...(workers[whole].base ? { previews_base_config: workers[whole].base } : {}) };
     const [, worker, rest] = /\/workers\/(?:scripts|workers)\/([a-z0-9-]+)\/(.+)$/.exec(path) ?? assert.fail(path);
     const found = workers[worker] ?? missing(path);
     if (rest === 'deployments') return { deployments: [{ versions: [{ version_id: found.versions[0].id, percentage: 100 }] }] };
@@ -96,11 +101,17 @@ function world(t, { shown, secrets = ['APP_SECRET'], pulls = [pull(42)], head = 
     state.calls.push(`${command[0]}${command[0] === 'preview' ? ` ${value('--name')}` : ''} to ${config.name}`);
     state.configs.push(config);
     state.sent.push(sent);
+    state.args.push(command);
     const target = workers[config.name] ?? assert.fail(config.name);
     const kept = command[0] === 'deploy' ? target.versions[0].resources.bindings.map(item => item.name) : [];
     const made = version(value('--message'), value('--tag'), [...new Set([...Object.keys(sent), ...kept])]);
     if (command[0] === 'deploy') target.versions.unshift(made);
-    else target.previews[value('--name')] = { ...made, env: Object.fromEntries(Object.keys(sent).map(name => [name, { type: 'secret_text' }])) };
+    else {
+      // As Wrangler and Cloudflare do: a new Preview takes the base settings, unless the
+      // flag says no, and an existing one keeps its own secrets, whatever the flag.
+      const earlier = target.previews[value('--name')]?.env ?? (args.includes('--ignore-base-config') ? {} : target.base?.env ?? {});
+      target.previews[value('--name')] = { ...made, env: { ...earlier, ...Object.fromEntries(Object.keys(sent).map(name => [name, { type: 'secret_text' }])) } };
+    }
     on({ command, state });
   };
   return state;
@@ -120,7 +131,7 @@ async function run(state, plan, { runId = 500, env = {}, staging = true, generat
   writeFileSync(join(bundleRoot, 'vinext-release.json'), JSON.stringify({ repo, sha: plan.sha, target: plan.target, worker: plan.project.worker_name }));
   writeFileSync(envFile, JSON.stringify(values));
   const { github, cloudflare, execute } = state;
-  return deploy(plan, { bundleRoot, envFile, wranglerBin: '/wrangler.js', env, github, cloudflare, execute, runId, pause: async () => {}, ...(staging ? { stagingDeploy: deployThroughStaging } : {}) })
+  return deploy(plan, { bundleRoot, envFile, wranglerBin: '/wrangler.js', env, github, cloudflare, execute, runId, pause: async () => {}, ...(staging ? { stagingDeploy: deployThroughStaging, stagingKey } : {}) })
     .catch(error => ({ error: error.message }));
 }
 const quiet = t => { const lines = []; t.mock.method(console, 'error', line => lines.push(line)); return lines; };
@@ -425,4 +436,154 @@ test('the comment links both addresses and says how to open them', () => {
   assert.doesNotMatch(body, /Cloudflare Access/);
   assert.match(previewCommentBody(plan, options), /Staff only \(Cloudflare Access\)/);
   for (const result of ['failed', 'superseded', 'removed', 'absent']) assert.equal(previewCommentBody(plan, { ...options, result, stagingWorker: true }), previewCommentBody(plan, { ...options, result }));
+});
+
+// ---- A key of the staging Worker's own ----
+
+const [keyId, keySecret, keyHosts] = stagingKeyNames;
+const baseWith = (names = stagingKeyNames, extra = {}, settings = {}) => ({ env: { ...Object.fromEntries(names.map(name => [name, { type: 'secret_text' }])), ...extra }, ...settings });
+const withKey = change => ({ held: stagingKeyNames, base: baseWith(), ...change });
+const bound = version => (version.env ? Object.keys(version.env) : version.resources.bindings.map(item => item.name)).sort();
+const sorted = (...names) => [...names, ...stagingKeyNames].sort();
+const flagged = state => state.args.map(args => args.includes('--ignore-base-config'));
+
+test('a staging Worker keeps its own key on every deploy, and its Previews get it; the shared token is not sent', async t => {
+  for (const shown of [undefined, { run: 1 }]) {
+    const state = world(t, withKey({ shown }));
+    const result = await run(state, forPull(), { env: token });
+    assert.deepEqual([result.state, result.staging_state], ['deployed', 'deployed'], result.error);
+    assert.deepEqual(state.calls, [`preview pr-42 to ${stage}`, `deploy to ${stage}`]);
+    assert.deepEqual(state.sent, [{ APP_SECRET: 's' }, { APP_SECRET: 's' }]);
+    assert.deepEqual(flagged(state), [false, false]);
+    assert.deepEqual(state.configs[0], state.configs[1]);
+    assert.equal(state.configs[0].main, 'staging-access-entry.mjs');
+    assert.deepEqual(state.configs[0].secrets.required, ['APP_SECRET']);
+    assert.doesNotMatch(JSON.stringify([state.configs, state.args]), /STAGING_/);
+    assert.deepEqual(bound(state.workers[stage].versions[0]), sorted('APP_SECRET'));
+    assert.deepEqual(bound(state.workers[stage].previews['pr-42']), sorted('APP_SECRET'));
+  }
+});
+
+test('main on staging and dev keep the key too, with or without the shared token in the runner', async t => {
+  for (const env of [token, {}, { STAGING_ACCESS_CLIENT_ID: 'half' }]) {
+    const state = world(t, withKey({ pulls: [] }));
+    assert.equal((await run(state, showMain(), { env })).state, 'deployed');
+    assert.deepEqual(bound(state.workers[stage].versions[0]), sorted('APP_SECRET'));
+    const stg = world(t, withKey());
+    assert.equal((await run(stg, dev(), { env })).state, 'deployed');
+    assert.deepEqual(bound(stg.workers[stage].previews.stg), sorted('APP_SECRET'));
+  }
+});
+
+test('the shared token goes from a staging Worker and a Preview that get a key', async t => {
+  const state = world(t, { shown: { run: 1 } });
+  await run(state, forPull(), { env: token });
+  assert.ok(bound(state.workers[stage].versions[0]).includes('STAGING_ACCESS_CLIENT_ID'));
+  state.workers[stage].base = baseWith();
+  state.workers[stage].versions[0].resources.bindings.push(...stagingKeyNames.map(name => ({ type: 'secret_text', name })));
+  state.calls.length = 0;
+  assert.equal((await run(state, forPull(), { env: token, runId: 501 })).staging_state, 'deployed');
+  assert.deepEqual(state.calls, [`preview delete pr-42 on ${stage}`, `preview pr-42 to ${stage}`, `secret delete STAGING_ACCESS_CLIENT_ID on ${stage}`, `secret delete STAGING_ACCESS_CLIENT_SECRET on ${stage}`, `deploy to ${stage}`]);
+  for (const place of [state.workers[stage].versions[0], state.workers[stage].previews['pr-42']]) assert.deepEqual(bound(place), sorted('APP_SECRET'));
+  // And back, once the key is gone from both places.
+  delete state.workers[stage].base;
+  state.workers[stage].versions[0].resources.bindings = [{ type: 'secret_text', name: 'APP_SECRET' }];
+  assert.equal((await run(state, forPull(), { env: token, runId: 502 })).staging_state, 'deployed');
+  assert.deepEqual(bound(state.workers[stage].previews['pr-42']), ['APP_SECRET', ...Object.keys(token)].sort());
+  assert.equal(state.args.at(-2).includes('--ignore-base-config'), true);
+});
+
+test('with a key a Preview is made anew each time, so that it has the host list of today', async t => {
+  const state = world(t, withKey());
+  await run(state, forPull());
+  state.calls.length = 0;
+  assert.equal((await run(state, forPull(), { runId: 501 })).state, 'deployed');
+  assert.deepEqual(state.calls, [`preview delete pr-42 on ${stage}`, `preview pr-42 to ${stage}`, `deploy to ${stage}`]);
+  // A run that is out of date deletes nothing.
+  state.calls.length = 0;
+  let looks = 0;
+  const github = state.github;
+  state.github = async path => (/\/pulls\/42$/.test(path) && ++looks > 1 ? pull(42, { state: 'closed' }) : github(path));
+  assert.equal((await run(state, forPull(), { runId: 502 })).state, 'superseded');
+  assert.deepEqual(state.calls, []);
+});
+
+test('an incomplete key stops staging and pull requests before anything is written, and names infra', async t => {
+  const part = [keyId, keySecret];
+  const cases = [
+    [{ held: part, base: baseWith() }, /STAGING_KEY_HOSTS missing on the Worker/],
+    [{ held: stagingKeyNames }, /STAGING_KEY_ID, STAGING_KEY_SECRET, STAGING_KEY_HOSTS missing in its Preview base settings/],
+    [{ base: baseWith() }, /missing on the Worker/],
+    [{ held: part, base: baseWith(part) }, /missing on the Worker; STAGING_KEY_HOSTS missing in its Preview/],
+    [{ held: [keyHosts] }, /STAGING_KEY_ID, STAGING_KEY_SECRET missing on the Worker/],
+    [{ held: stagingKeyNames, base: baseWith(part, { [keyHosts]: { type: 'plain_text', text: 'hidden' } }) }, /STAGING_KEY_HOSTS missing in its Preview/],
+  ];
+  for (const [options, pattern] of cases) for (const plan of [forPull(), dev(), showMain()]) {
+    const state = world(t, { pulls: plan.target === 'pr' ? [pull(42)] : [], ...options });
+    const { error } = await run(state, plan, { env: token });
+    assert.match(error, pattern, plan.target);
+    assert.match(error, /infra/);
+    assert.doesNotMatch(error, /hidden/);
+    assert.deepEqual(state.calls, []);
+  }
+});
+
+test('with a key, the Preview base settings may hold nothing else', async t => {
+  for (const [base, name] of [[baseWith(undefined, { OTHER: { type: 'plain_text', text: 'hidden' } }), 'OTHER'], [baseWith(undefined, {}, { limits: { cpu_ms: 5 } }), 'limits'], [baseWith(undefined, {}, { observability: { enabled: true } }), 'observability'], [baseWith(undefined, {}, { tail_consumers: [{ name: 'x' }] }), 'tail_consumers']]) {
+    const state = world(t, withKey({ base }));
+    const { error } = await run(state, forPull());
+    assert.match(error, new RegExp(`also hold ${name},`));
+    assert.doesNotMatch(error, /hidden/);
+    assert.deepEqual(state.calls, []);
+  }
+  // Settings that do nothing are fine, and without a key nobody minds.
+  const idle = world(t, withKey({ base: baseWith(undefined, {}, { logpush: false, limits: {}, tail_consumers: [], placement: null, observability: { enabled: false, head_sampling_rate: 1 } }) }));
+  assert.equal((await run(idle, forPull())).staging_state, 'deployed');
+  const keyless = world(t, { base: baseWith([], { OTHER: { type: 'plain_text' } }) });
+  assert.equal((await run(keyless, forPull())).staging_state, 'deployed');
+  assert.equal(keyless.args[0].includes('--ignore-base-config'), true);
+});
+
+test('a key that comes or goes during a run is not touched, and the run says so', async t => {
+  const coming = world(t, { shown: { run: 1 }, on: ({ command, state }) => {
+    if (command?.[0] !== 'preview') return;
+    state.workers[stage].base = baseWith();
+    state.workers[stage].versions[0].resources.bindings.push(...stagingKeyNames.map(name => ({ type: 'secret_text', name })));
+  } });
+  const lines = quiet(t);
+  assert.equal((await run(coming, forPull(), { env: token })).staging_state, 'failed');
+  assert.deepEqual(coming.calls, [`preview pr-42 to ${stage}`]);
+  assert.match(lines.join(), /infra gave a staging key to example-web-staging during this run/);
+});
+
+test('a Preview or a deploy that ends up without the whole key fails', async t => {
+  const preview = world(t, withKey({ on: ({ command, state }) => { if (command?.[0] === 'preview') delete state.workers[stage].previews['pr-42'].env[keyHosts]; } }));
+  assert.match((await run(preview, forPull())).error, /did not get the staging Worker's key.*infra/);
+  const own = world(t, withKey({ pulls: [], on: ({ command, state }) => { if (command?.[0] === 'deploy') state.workers[stage].versions[0].resources.bindings = [{ type: 'secret_text', name: 'APP_SECRET' }]; } }));
+  assert.match((await run(own, showMain())).error, /missing a required runtime secret/);
+});
+
+test('production never looks at the key, whatever its state', async t => {
+  for (const options of [withKey(), { held: [keyId] }, { base: baseWith() }]) {
+    const state = world(t, { ...options, on: ({ path }) => { if (path?.includes(stage)) assert.fail(path); } });
+    assert.equal((await run(state, production(), { env: token })).state, 'deployed');
+    assert.deepEqual(state.sent, [{ APP_SECRET: 's' }]);
+  }
+});
+
+test('a project may not use the names of the key', () => {
+  for (const name of stagingKeyNames) {
+    const bucket = { r2_buckets: [{ binding: name, bucket_name: 'files' }] };
+    for (const payload of [prPayload, { ...base, branch: 'main', sha: mainSha }]) {
+      assert.throws(() => planFor(payload, wrangler(), { [name]: 'hidden' }), error => /reserved for the staging Worker's own key, which infra sets/.test(error.message) && !/hidden/.test(error.message));
+      assert.throws(() => planFor(payload, wrangler({ previews: bucket, env: { staging: { name: live, ...bucket }, production: { name: live, ...bindings('production') } } })), /reserved/);
+    }
+  }
+});
+
+test('the address of a Preview made anew may be listed a little later', async t => {
+  const urls = [];
+  let looks = 0;
+  const state = world(t, withKey({ urls, on: ({ path, state: now }) => { if (now.calls.length && path?.endsWith('/previews/pr-42') && ++looks === 3) urls.push('https://pr-42.staging.example.com'); } }));
+  assert.equal((await run(state, forPull())).preview_url, 'https://pr-42.staging.example.com');
 });

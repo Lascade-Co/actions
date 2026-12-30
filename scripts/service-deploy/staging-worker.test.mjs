@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { stagingKeyNames } from '../vinext/config.mjs';
 import { build } from './build.mjs';
 import { plan } from './contract.mjs';
 import { account, pkg, scratch, writeMeta } from './fixtures.test-helpers.mjs';
@@ -23,7 +24,7 @@ const label = (number, commit = other) => `${repo}#${number}@${commit}`;
 // `shown`: what the staging Worker's own deploy shows, or nothing for the
 // placeholder. `old`: the pull request on the live Worker's Preview `staging`.
 function world(t, {
-  number = 12, wrangler = stagingConfig(), base = stagingConfig(), folder, pulls = [pull(12)], shown, old, previews = [], status, foreign = false, addressed = true, unaddressed = [], fault = () => {},
+  number = 12, wrangler = stagingConfig(), base = stagingConfig(), folder, pulls = [pull(12)], shown, old, previews = [], status, foreign = false, addressed = true, unaddressed = [], fault = () => {}, keyed, held = [],
   values = { EXAMPLE_APP_CODE: 'code', EXAMPLE_ORIGIN: 'origin', EXAMPLE_UNUSED: 'x' }, runId = 500, on = () => {},
 } = {}) {
   const box = scratch(t);
@@ -52,6 +53,8 @@ function world(t, {
   };
   if (shown) workers[stage].versions.unshift(version(shown.number ? label(shown.number) : `${repo}@${other}`, `run-${shown.run}-x`, ['EXAMPLE_APP_CODE', 'EXAMPLE_ORIGIN'].map(secret)));
   if (old) workers[live].previews.staging = { ...version(label(old), 'run-1-x'), env: {} };
+  if (held.length) workers[stage].versions.unshift(version(undefined, undefined, [...workers[stage].versions[0].resources.bindings, ...held.map(secret)]));
+  if (keyed) workers[stage].base = keyed;
   const state = { box, workers, pulls, calls: [], uploads: [], lines: [], waited: 0 };
   for (const method of ['log', 'error']) t.mock.method(console, method, line => state.lines.push(line));
   const fail = (code, path) => { throw new Error(`API request failed (${code}) at ${path}`); };
@@ -60,6 +63,8 @@ function world(t, {
     fault(path);
     if (path.endsWith(`/services/${live}`)) return { default_environment: { script: { last_deployed_from: 'wrangler' } } };
     if (path.includes('/queues?')) return [];
+    const whole = /\/workers\/workers\/([a-z0-9-]+)$/.exec(path)?.[1];
+    if (whole) return { id: 'w', name: whole, previews_base_config: workers[whole].base };
     const [, worker, rest] = /\/workers\/(?:scripts|workers)\/([a-z0-9-]+)\/(.+)$/.exec(path) ?? assert.fail(path);
     if (worker === stage && status) fail(status, path);
     const found = workers[worker] ?? fail(404, path);
@@ -87,10 +92,12 @@ function world(t, {
       const configPath = value('--config').startsWith('/') ? value('--config') : join(options.cwd, value('--config'));
       const config = JSON.parse(readFileSync(configPath, 'utf8')), sent = args.includes('--secrets-file') ? JSON.parse(readFileSync(value('--secrets-file'), 'utf8')) : {};
       state.calls.push(`${command}${command === 'preview' ? ` ${value('--name')}` : ''} to ${config.name}`);
-      state.uploads.push({ config, sent, files: readdirSync(join(configPath, '..')), main: readFileSync(join(configPath, '..', config.main), 'utf8') });
-      const made = version(value('--message'), value('--tag'), Object.keys(sent).map(secret));
+      state.uploads.push({ args: args.slice(1), config, sent, files: readdirSync(join(configPath, '..')), main: readFileSync(join(configPath, '..', config.main), 'utf8') });
+      const kept = command === 'deploy' ? workers[config.name].versions[0].resources.bindings.filter(item => item.type === 'secret_text' && !Object.hasOwn(sent, item.name)) : [];
+      const made = version(value('--message'), value('--tag'), [...kept, ...Object.keys(sent).map(secret)]);
+      const earlier = workers[config.name].previews[value('--name')]?.env ?? (args.includes('--ignore-base-config') ? {} : workers[config.name].base?.env ?? {});
       if (command === 'deploy') workers[config.name].versions.unshift(made);
-      else workers[config.name].previews[value('--name')] = { ...made, env: { ...Object.fromEntries(Object.keys(sent).map(name => [name, { type: 'secret_text' }])), ...Object.fromEntries((config.previews.vpc_services ?? []).map(({ binding }) => [binding, { type: 'vpc_service' }])), ...Object.fromEntries(Object.keys(config.previews.vars ?? {}).map(name => [name, { type: 'plain_text' }])) } };
+      else workers[config.name].previews[value('--name')] = { ...made, env: { ...earlier, ...Object.fromEntries(Object.keys(sent).map(name => [name, { type: 'secret_text' }])), ...Object.fromEntries((config.previews.vpc_services ?? []).map(({ binding }) => [binding, { type: 'vpc_service' }])), ...Object.fromEntries(Object.keys(config.previews.vars ?? {}).map(name => [name, { type: 'plain_text' }])) } };
     }
     on({ command, state });
   };
@@ -388,5 +395,67 @@ test('no run of a pull request writes to the live Worker once staging has the ad
     const state = world(t, { shown: { number: 13, run: 1 }, pulls: [pull(12), closed(13)] });
     await run(state);
     assert.ok(state.calls.length > 0 && untouchedLive(state), state.calls.join());
+  }
+});
+
+// ---- A key of the staging Worker's own ----
+
+const keyBase = () => ({ env: Object.fromEntries(stagingKeyNames.map(name => [name, { type: 'secret_text' }])) });
+const withKey = change => ({ held: stagingKeyNames, keyed: keyBase(), ...change });
+const all = [...stagingKeyNames, 'EXAMPLE_APP_CODE', 'EXAMPLE_ORIGIN'].sort();
+const secretsOf = state => state.workers[stage].versions[0].resources.bindings.map(item => item.name).sort();
+
+test('a service keeps its staging Worker\'s key, its Previews get it, and its entry signs in with it', async t => {
+  for (const [shown, calls] of [[{ run: 1 }, [`preview pr-12 to ${stage}`, `deploy to ${stage}`]], [undefined, [`preview pr-12 to ${stage}`, `preview delete pr-12 on ${stage}`, `preview pr-12 to ${stage}`, `deploy to ${stage}`]]]) {
+    const state = world(t, withKey({ shown }));
+    assert.equal((await state.deploy()).state, 'deployed', state.lines.join('\n'));
+    assert.deepEqual(state.calls, calls);
+    // The placeholder that asks for the address gets no key.
+    assert.deepEqual(state.uploads.map(({ args }) => args.includes('--ignore-base-config')), shown ? [false, false] : [true, false, false]);
+    const { config, sent, main } = state.uploads.at(-1);
+    assert.deepEqual(sent, { EXAMPLE_APP_CODE: 'code', EXAMPLE_ORIGIN: 'origin' });
+    assert.equal(config.main, 'bundle/staging-access-entry.js');
+    assert.match(main, /staging-access-install\.js/);
+    assert.deepEqual(config.rules, [{ type: 'ESModule', globs: ['staging-access-*.js', 'worker.js'] }]);
+    assert.deepEqual(secretsOf(state), all);
+    assert.deepEqual(Object.entries(state.workers[stage].previews['pr-12'].env).filter(([, item]) => item.type === 'secret_text').map(([name]) => name).sort(), all);
+  }
+});
+
+test('half a key stops a pull request of a service before anything is made, and names infra', async t => {
+  for (const options of [{ held: stagingKeyNames.slice(0, 2), keyed: keyBase() }, { held: stagingKeyNames }, { keyed: keyBase() }]) {
+    const state = world(t, options);
+    assert.match((await state.deploy()).error, /staging key of example-plugin-staging is incomplete.*infra/);
+    assert.deepEqual(state.calls, []);
+  }
+});
+
+test('the placeholder comes back with the key still on it, even half of one', async t => {
+  for (const held of [stagingKeyNames, stagingKeyNames.slice(0, 2)]) {
+    const state = world(t, { shown: { number: 13, run: 1 }, pulls: [closed(13)], held, keyed: keyBase() });
+    assert.deepEqual(await state.close(13), { state: 'cleared' });
+    assert.deepEqual(state.calls, [`secret delete EXAMPLE_APP_CODE on ${stage}`, `secret delete EXAMPLE_ORIGIN on ${stage}`, `deploy to ${stage}`]);
+    assert.deepEqual(secretsOf(state), [...held].sort());
+  }
+  // The next one can't be shown with half a key, and the closed one still goes.
+  const state = world(t, { shown: { number: 13, run: 1 }, pulls: [pull(12), closed(13)], held: stagingKeyNames.slice(1), keyed: keyBase() });
+  assert.match((await state.close(13, true)).error, /incomplete/);
+  assert.equal(shows(state), `${repo}@${other}`);
+});
+
+test('the next pull request takes a closed one\'s place on a Worker with a key', async t => {
+  const state = world(t, withKey({ shown: { number: 13, run: 1 }, pulls: [pull(12), closed(13)] }));
+  assert.equal((await state.close(13, true)).state, 'deployed', state.lines.join('\n'));
+  assert.deepEqual(secretsOf(state), all);
+});
+
+test('a service may not use the names of the key', () => {
+  const request = { repo, sha, source_run_url: `https://github.com/${repo}/actions/runs/1`, staging: true, pr_number: 12, pr_action: 'synchronize' };
+  for (const name of stagingKeyNames) for (const change of [
+    config => { config.secrets.required.push(name); }, config => { config.vars[name] = 'x'; }, config => { config.previews.vars[name] = 'x'; }, config => { config.kv_namespaces[0].binding = name; },
+  ]) {
+    const wrangler = stagingConfig();
+    change(wrangler);
+    assert.throws(() => plan(request, { pkg: pkg(), wrangler }), /reserved for the staging Worker's own key|looks like a secret/);
   }
 });

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createStagingFetch } from './staging-access-fetch.mjs';
-import { prepare } from './config.mjs';
+import { createStagingFetch, withStagingKey } from './staging-access-fetch.mjs';
+import { prepare, stagingKeyNames } from './config.mjs';
 import { projectFromSource } from './source.mjs';
 import { deploy } from './deploy.mjs';
 import { stagingAccess, stagingAccessNames, wrapEntry } from './staging-access.mjs';
@@ -22,7 +22,7 @@ function platform(...replies) {
     calls.push({ input, init, request, bodyUsed, body: await request.clone().text() });
     return (replies.shift() ?? (() => new Response('ok')))();
   };
-  return { calls, fetch: createStagingFetch(original, credentials) };
+  return { calls, original, fetch: createStagingFetch(original, credentials) };
 }
 
 test('adds both headers for a staging host', async () => {
@@ -119,6 +119,75 @@ test('keeps the abort signal after a redirect', async () => {
   controller.abort();
   assert.equal(calls[1].request.signal.aborted, true);
 });
+
+// ---- A staging Worker's own key ----
+
+const listed = ['api.example.com', 'staging-ads.example.org'];
+function keyed(hosts, replies = [], change = {}) {
+  const { calls, original } = platform(...replies);
+  const lines = [];
+  const fetch = withStagingKey(original, { STAGING_KEY_ID: 'KEY-ID', STAGING_KEY_SECRET: 'KEY-SECRET', STAGING_KEY_HOSTS: typeof hosts === 'string' ? hosts : JSON.stringify(hosts), ...change }, line => lines.push(line));
+  return { calls, fetch, original, lines };
+}
+
+test('the key goes to https and the listed hosts only', async () => {
+  for (const url of ['https://api.example.com/a', 'https://API.example.com/', 'https://staging-ads.example.org:443/']) {
+    const { calls, fetch, lines } = keyed(listed);
+    await fetch(url);
+    assert.deepEqual(tokenOf(calls[0].request), ['KEY-ID', 'KEY-SECRET'], url);
+    assert.deepEqual(lines, []);
+  }
+  for (const url of ['http://api.example.com/', 'https://api.example.com:8443/', 'https://api.example.com./', 'https://x.api.example.com/', 'https://example.com/', 'https://api.example.com.example.net/', 'https://staging-x.lascade.com/']) {
+    const { calls, fetch } = keyed(listed);
+    const init = { headers: { Authorization: 'Bearer app' } };
+    await fetch(url, init);
+    assert.deepEqual([calls.length, calls[0].input, calls[0].init === init], [1, url, true], url);
+    assert.deepEqual(tokenOf(calls[0].request), [null, null], url);
+  }
+});
+
+test('every redirect is judged by itself', async () => {
+  const { calls, fetch } = keyed(listed, [redirect(302, 'https://staging-ads.example.org/'), redirect(307, 'https://other.example/'), redirect(302, 'https://staging-x.lascade.com/'), redirect(302, 'http://api.example.com/'), redirect(302, 'https://api.example.com/')]);
+  await fetch('https://api.example.com/');
+  const key = ['KEY-ID', 'KEY-SECRET'], none = [null, null];
+  assert.deepEqual(calls.map(call => tokenOf(call.request)), [key, key, none, none, none, key]);
+  assert.ok(calls.every(call => call.request.redirect === 'manual'));
+});
+
+test('a list that is empty or broken, or half a key, means no key and one line without values', () => {
+  const lists = ['', '[]', '{}', 'null', '"api.example.com"', 'api.example.com', '["api.example.com"', [1], [''], [null], ['API.example.com'], ['https://api.example.com'], ['api.example.com/x'], ['api.example.com', '*.example.com/'], ['api.example.com:443'], ['a@api.example.com']];
+  for (const [hosts, change] of [...lists.map(list => [list]), [listed, { STAGING_KEY_HOSTS: undefined }], [listed, { STAGING_KEY_ID: '' }], [listed, { STAGING_KEY_SECRET: undefined }]]) {
+    const { fetch, original, lines } = keyed(hosts, [], change);
+    assert.equal(fetch, original, JSON.stringify([hosts, change]));
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /^No staging key is used: /);
+    assert.doesNotMatch(lines[0], /KEY-ID|KEY-SECRET|example/);
+  }
+});
+
+// The files as they are uploaded, with a stand-in for the runtime's own module.
+test('the entry with a key signs in with it before the app loads, and one without keeps the shared token', () => withDirectory(async root => {
+  const before = globalThis.fetch;
+  try {
+    for (const [key, url, expected] of [[true, 'https://api.example.com/', ['KEY-ID', 'KEY-SECRET']], [false, 'https://staging-x.lascade.com/', ['ID', 'SECRET']]]) {
+      const directory = join(root, String(key));
+      mkdirSync(directory);
+      writeFileSync(join(directory, 'index.mjs'), `export const early = fetch('${url}'); export default 'app';`);
+      const config = wrapEntry(join(directory, 'wrangler.json'), { main: 'index.mjs' }, { key });
+      writeFileSync(join(directory, 'runtime.mjs'), `export const env = ${JSON.stringify({ STAGING_KEY_ID: 'KEY-ID', STAGING_KEY_SECRET: 'KEY-SECRET', STAGING_KEY_HOSTS: JSON.stringify(listed), STAGING_ACCESS_CLIENT_ID: 'ID', STAGING_ACCESS_CLIENT_SECRET: 'SECRET' })};`);
+      const install = join(directory, 'staging-access-install.mjs'), text = readFileSync(install, 'utf8');
+      const names = key ? stagingAccessNames : stagingKeyNames;
+      assert.ok(names.every(name => !text.includes(name)));
+      writeFileSync(install, text.replace('cloudflare:workers', './runtime.mjs'));
+      const { calls, original } = platform();
+      globalThis.fetch = original;
+      const app = await import(join(directory, config.main));
+      await app.early;
+      assert.equal(app.default, 'app');
+      assert.deepEqual(tokenOf(calls[0].request), expected);
+    }
+  } finally { globalThis.fetch = before; }
+}));
 
 // ---- Adding it to native previews ----
 

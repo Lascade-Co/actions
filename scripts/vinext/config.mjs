@@ -68,6 +68,14 @@ export function validateWorkerBehavior(value) {
 export const sameBehaviorValue = (key, left, right) => isDeepStrictEqual(left, right) ||
   (key === 'exports' && Object.keys(left ?? {}).length === 0 && Object.keys(right ?? {}).length === 0);
 
+// A staging Worker's own key for the staging sites it may call: `infra` puts these
+// secrets there. Nobody else may use the names.
+export const stagingKeyNames = ['STAGING_KEY_ID', 'STAGING_KEY_SECRET', 'STAGING_KEY_HOSTS'];
+export function assertNoStagingKeyNames(names) {
+  const used = stagingKeyNames.filter(name => [...names].includes(name));
+  assert(used.length === 0, `${used.join(', ')} is reserved for the staging Worker's own key, which infra sets; use another name`);
+}
+
 export function resourceBindingNames(bindings) {
   const names = new Set();
   const visit = value => {
@@ -232,6 +240,7 @@ export function prepare(payload, project) {
   const resourceNames = new Set([assetBinding]);
   for (const environment of Object.values(project.environments)) for (const name of resourceBindingNames(environment.bindings)) resourceNames.add(name);
   assert((project.kept_secrets ?? project.runtime_secrets).every(name => !resourceNames.has(name)), 'Runtime secret name collides with a Worker resource binding');
+  assertNoStagingKeyNames([...project.build_variables, ...project.runtime_secrets, ...project.kept_secrets ?? [], ...resourceNames]);
   assertNoInfisicalValues(project, slug);
   const environment = project.environments[environmentName];
   // An unmerged PR's SQL must never run against a shared (or production) D1 database.
@@ -307,6 +316,7 @@ export function sanitizeConfig(config, plan) {
   const required = p.kept_secrets ?? p.runtime_secrets;
   assert(!p.kept_secrets?.includes(config.assets.binding), 'Asset binding collides with a Worker secret');
   for (const key of required) assert(!Object.hasOwn(config.vars ?? {}, key), 'Runtime secret found in plaintext vars');
+  assertNoStagingKeyNames(Object.keys({ ...config.vars, ...config.previews?.vars }));
   // Native Preview bundles are validated again after sanitization. Their
   // top-level bindings have intentionally been restored to production while
   // the staging bindings remain under `previews`.

@@ -6,7 +6,7 @@ import { build } from './build.mjs';
 import { assertAppSlug, deletePreview, deploy, request, isCurrent, previewCommentBody, stagingOnMain, upsertPreviewComment } from './deploy.mjs';
 import { exportSecrets, loadSecrets } from './secrets.mjs';
 import { nextDeployedPull, workflowOnMain } from './shared-preview.mjs';
-import { deletePreviews, deployThroughStaging, hasStagingWorker, provenStagingWorker, stagingWorkerName } from './staging-worker.mjs';
+import { deletePreviews, deployThroughStaging, hasStagingWorker, provenStagingWorker, stagingKey, stagingWorkerName } from './staging-worker.mjs';
 
 function output(name, value) {
   assert(!/[\r\n]/.test(String(value)), 'Workflow outputs must be single-line values');
@@ -177,7 +177,7 @@ try {
           console.log('This site has no staging Worker, or the deploy token cannot reach it: it keeps the addresses it has.');
         }
       }
-      const result = await deploy(plan, { bundleRoot: env.BUNDLE_ROOT, envFile: env.INFISICAL_ENV_FILE, wranglerBin: env.WRANGLER_BIN, github, cloudflare, runId: Number(env.RUN_ID), ...(stagingWorker ? { stagingDeploy: deployThroughStaging } : {}) });
+      const result = await deploy(plan, { bundleRoot: env.BUNDLE_ROOT, envFile: env.INFISICAL_ENV_FILE, wranglerBin: env.WRANGLER_BIN, github, cloudflare, runId: Number(env.RUN_ID), ...(stagingWorker ? { stagingDeploy: deployThroughStaging, stagingKey } : {}) });
       for (const [key, value] of Object.entries(result)) output(key, value);
       if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Vinext ${result.state}\n\n${plan.repo} · ${targetLabel(plan)}\n\n${plan.target === 'shared' ? stagingResult(plan, result) : result.state === 'superseded' ? 'A newer source commit superseded this request.' : plan.target === 'pr' ? `Wrangler deployed the ${result.preview_name} PR Preview at ${result.preview_url} and the production deployment stayed unchanged.${result.staging_state ? ` ${stagingResult({ shown_pr: plan.pr_number }, { ...result, state: result.staging_state, shown: result.staging_shown })}` : ''}` : plan.target === 'staging' && plan.project.preview_mode === 'native' ? `Wrangler deployed the ${result.preview_name} Worker Preview and the production deployment stayed unchanged.` : plan.target === 'staging' ? 'Cloudflare confirmed the preview version and dev alias.' : 'Cloudflare confirmed the active deployment.'}\n`);
     } else if (command === 'status') {

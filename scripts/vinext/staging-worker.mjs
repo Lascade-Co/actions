@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { assert, bindingKeys } from './config.mjs';
+import { assert, bindingKeys, stagingKeyNames } from './config.mjs';
 import { activeOrUndefined, assertRequiredSecretBindings, cloudflareEnvironment, deletePreview, deployNative, isCurrent, listVersions, newest, removePreview } from './deploy.mjs';
 import { hasStaleSecrets, isOutrun, isShowable, orNull, pullOf, runTag, shownMessage } from './shared-preview.mjs';
 import { stagingAccessNames } from './staging-access.mjs';
@@ -116,7 +116,7 @@ const isSecret = binding => binding.type === 'secret_text' || binding.type === '
 
 // What the staging Worker shows, as its active version says. A version without a
 // message (a secret was taken away) shows what the one before it did. Without any,
-// it is the placeholder if it binds nothing. A Worker that is somebody else's is
+// it is the placeholder if it binds nothing but `infra`'s own key. A Worker that is somebody else's is
 // refused: a site's live Worker may have a name that ends like this too.
 export async function shownOnStaging(info, cloudflare) {
   const path = scriptPath(info);
@@ -137,9 +137,44 @@ export async function shownOnStaging(info, cloudflare) {
     if (repo?.toLowerCase() === info.repo.toLowerCase() && run) return { shown: { number: number && Number(number), run: Number(run) }, secrets };
     check(!/^Lascade-Co\//i.test(message), 'not-ours', notOurs);
   }
-  check(bindings.length === 0, 'not-ours', notOurs);
+  check(bindings.every(binding => stagingKeyNames.includes(binding.name)), 'not-ours', notOurs);
   return { shown: undefined, secrets };
 }
+
+// Whether a setting does anything: an empty one, or one that is switched off, doesn't.
+const isSet = value => (value && typeof value === 'object'
+  ? (value.enabled === false ? Object.values(value).some(part => part && typeof part === 'object' && isSet(part)) : Object.values(value).some(isSet))
+  : ![undefined, null, false, ''].includes(value));
+
+// Whether the staging Worker has a key of its own: the three secrets, on the Worker
+// (`held`) and in the Preview base settings, from where a new Preview takes them. Only
+// names are looked at. Half a key is refused, and so is anything else in the base
+// settings of a Worker with a key, since every Preview would get that too.
+async function hasKey({ account_id, worker }, held, cloudflare, pause) {
+  const found = await patiently(() => cloudflare(`/accounts/${account_id}/workers/workers/${worker}`), { pause });
+  assert(found && typeof found === 'object' && !Array.isArray(found), `Cloudflare gave an unexpected answer about the Worker ${worker}`);
+  const { env, ...others } = found.previews_base_config ?? {};
+  const base = env ?? {};
+  const missing = {
+    'on the Worker': stagingKeyNames.filter(name => !held.includes(name)),
+    'in its Preview base settings': stagingKeyNames.filter(name => base[name]?.type !== 'secret_text'),
+  };
+  const places = Object.entries(missing).filter(([, names]) => names.length);
+  if (places.every(([, names]) => names.length === stagingKeyNames.length) && places.length === 2) return false;
+  check(places.length === 0, 'key', `The staging key of ${worker} is incomplete: ${places.map(([place, names]) => `${names.join(', ')} missing ${place}`).join('; ')}. Nothing was deployed. infra puts the key there and repairs it: let it run, then run this again`);
+  const foreign = [...Object.keys(base).filter(name => !stagingKeyNames.includes(name)), ...Object.keys(others).filter(name => isSet(others[name]))];
+  check(foreign.length === 0, 'key', `The Preview base settings of ${worker} also hold ${foreign.join(', ')}, which every Preview would get. Only the staging key, which infra sets, may be there: remove the rest in Cloudflare, then run this again`);
+  return true;
+}
+
+// The same for deploy() and the service runner, before they prepare an upload.
+export async function stagingKey({ repo, project }, { cloudflare, pause }) {
+  const info = { repo, account_id: project.account_id, worker: stagingWorkerName(project.worker_name) };
+  return hasKey(info, (await shownOnStaging(info, cloudflare)).secrets, cloudflare, pause);
+}
+// The bundle was made for one answer or the other.
+const checkKey = async (info, held, { key = false, cloudflare, pause }) =>
+  check(await hasKey(info, held, cloudflare, pause) === key, 'key', `infra ${key ? 'took the staging key from' : 'gave a staging key to'} ${info.worker} during this run: run it again`);
 
 // Queue consumers are set on the queue, not in the config, so one put there by hand
 // would keep running. The token may not reach queues; that is said, not refused.
@@ -173,7 +208,7 @@ const pullAddress = number => urls => urls.filter(url => typeof url === 'string'
 // or a `shared` one, which only fills in when no open pull request is shown. With
 // `empty` it is the placeholder, which only replaces a pull request that is gone.
 // `keepDrafts` leaves any open one where it is, a draft or one with a new base too.
-async function show(plan, { empty = false, keepDrafts = false, github, cloudflare, runId, previewSecrets, secrets, configPath, wranglerBin, env, execute, pause }) {
+async function show(plan, { empty = false, keepDrafts = false, key = false, github, cloudflare, runId, previewSecrets, secrets, configPath, wranglerBin, env, execute, pause }) {
   assert(Number.isSafeInteger(runId) && runId > 0, 'A run id is required');
   const { repo, project } = plan;
   const worker = stagingWorkerName(project.worker_name);
@@ -194,11 +229,15 @@ async function show(plan, { empty = false, keepDrafts = false, github, cloudflar
   const queue = await consumedQueue(info, cloudflare);
   assert(queue === undefined, `The staging Worker ${worker} consumes the queue ${queue}, which would run unmerged code by itself; remove that consumer in Cloudflare`);
   if (!await current()) return { state: 'superseded' };
+  // The placeholder replaces a closed pull request whatever the state of the key.
+  if (!empty) await checkKey(info, held, { key, cloudflare, pause });
+  const keyNames = key ? stagingKeyNames : empty ? stagingKeyNames.filter(name => held.includes(name)) : [];
   const directory = mkdtempSync(join(tmpdir(), 'vinext-staging-'));
   try {
     const childEnv = cloudflareEnvironment(plan, env);
-    // Wrangler keeps the secrets a Worker has, so one that is not sent any more goes first.
-    for (const name of held.filter(found => !previewSecrets.includes(found))) {
+    // Wrangler keeps the secrets a Worker has, so one that is not sent any more goes
+    // first. The Worker's own key is `infra`'s and stays.
+    for (const name of held.filter(found => ![...previewSecrets, ...keyNames].includes(found))) {
       execute(process.execPath, [wranglerBin, 'secret', 'delete', name, '--name', worker], { cwd: directory, env: childEnv });
     }
     const secretsPath = join(directory, 'secrets.json');
@@ -215,7 +254,7 @@ async function show(plan, { empty = false, keepDrafts = false, github, cloudflar
       if (attempt < 5) await pause(2000);
     }
     assert(uploaded && active?.versions?.length === 1 && active.versions[0].version_id === uploaded.id && active.versions[0].percentage === 100, 'The staging Worker does not serve what was just uploaded');
-    assertRequiredSecretBindings((await cloudflare(`${path}/versions/${uploaded.id}`)).resources?.bindings, previewSecrets);
+    assertRequiredSecretBindings((await cloudflare(`${path}/versions/${uploaded.id}`)).resources?.bindings, [...previewSecrets, ...keyNames]);
     return { state: 'deployed' };
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
@@ -223,20 +262,22 @@ async function show(plan, { empty = false, keepDrafts = false, github, cloudflar
 // What deploy() does instead for a site with a staging Worker. Nothing here writes
 // to the live Worker.
 export async function deployThroughStaging(plan, { config, ...options }) {
-  const { cloudflare, configPath } = options;
+  const { cloudflare, configPath, key = false } = options;
   const { repo, project } = plan;
   const worker = stagingWorkerName(project.worker_name);
   const livePath = scriptPath({ account_id: project.account_id, worker: project.worker_name });
   const before = await activeOrUndefined(cloudflare, livePath);
   // Before the first upload: refuses a Worker that is somebody else's.
-  await shownOnStaging({ repo, account_id: project.account_id, worker }, cloudflare);
+  const info = { repo, account_id: project.account_id, worker };
+  await checkKey(info, (await shownOnStaging(info, cloudflare)).secrets, options);
   writeFileSync(configPath, JSON.stringify(stagingConfig(config, plan)));
   const view = { ...plan, project: { ...project, worker_name: worker } };
   if (plan.target !== 'shared') {
     // Wrangler keeps a Preview's earlier secrets, so one that holds any that is not
-    // sent now goes first. It holds nothing that cannot be made again.
+    // sent now goes first. It holds nothing that cannot be made again. With a key every
+    // Preview does: only a new one gets the base settings, and so the host list of today.
     const latest = await orNull(cloudflare(`/accounts/${project.account_id}/workers/workers/${worker}/previews/${encodeURIComponent(project.preview_name)}/deployments/latest`));
-    if (hasStaleSecrets(latest, [...options.previewSecrets, ...stagingAccessNames])) {
+    if (key || hasStaleSecrets(latest, [...options.previewSecrets, ...stagingAccessNames])) {
       if (!await options.beforeApp()) return { state: 'superseded', staging_worker: true };
       await removePreview(view, options);
     }
