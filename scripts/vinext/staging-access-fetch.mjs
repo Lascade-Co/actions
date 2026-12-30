@@ -54,11 +54,13 @@ export function createStagingFetch(original, credentials, wanted = isStaging) {
   };
 }
 
-// The exact host names of the list, or undefined if any of it is not one.
+// The exact host names of the list, or undefined if any entry is more or less than one:
+// no port, scheme, path or wildcard.
 function hostsOf(text) {
   let hosts;
   try { hosts = JSON.parse(text); } catch { return undefined; }
-  const isHost = host => typeof host === 'string' && URL.canParse(`https://${host}`) && new URL(`https://${host}`).host === host;
+  const name = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+  const isHost = host => typeof host === 'string' && name.test(host) && URL.canParse(`https://${host}`) && new URL(`https://${host}`).host === host;
   return Array.isArray(hosts) && hosts.length > 0 && hosts.every(isHost) ? new Set(hosts) : undefined;
 }
 

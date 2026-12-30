@@ -155,7 +155,7 @@ test('every redirect is judged by itself', async () => {
 });
 
 test('a list that is empty or broken, or half a key, means no key and one line without values', () => {
-  const lists = ['', '[]', '{}', 'null', '"api.example.com"', 'api.example.com', '["api.example.com"', [1], [''], [null], ['API.example.com'], ['https://api.example.com'], ['api.example.com/x'], ['api.example.com', '*.example.com/'], ['api.example.com:443'], ['a@api.example.com']];
+  const lists = ['', '[]', '{}', 'null', '"api.example.com"', 'api.example.com', '["api.example.com"', [1], [''], [null], ['API.example.com'], ['https://api.example.com'], ['api.example.com/x'], ['api.example.com', '*.example.com/'], ['api.example.com:443'], ['api.example.com:8443'], ['api.example.com', '*.example.com'], ['*'], ['https://api.example.com/'], ['api.example.com?x'], ['api.example.com.'], ['-api.example.com'], ['api..example.com'], ['[::1]'], [' api.example.com'], ['a@api.example.com']];
   for (const [hosts, change] of [...lists.map(list => [list]), [listed, { STAGING_KEY_HOSTS: undefined }], [listed, { STAGING_KEY_ID: '' }], [listed, { STAGING_KEY_SECRET: undefined }]]) {
     const { fetch, original, lines } = keyed(hosts, [], change);
     assert.equal(fetch, original, JSON.stringify([hosts, change]));

@@ -214,7 +214,7 @@ that let this Worker in. It is three secrets, which the runner knows only by nam
 | Secret | Value |
 | --- | --- |
 | `STAGING_KEY_ID`, `STAGING_KEY_SECRET` | the token |
-| `STAGING_KEY_HOSTS` | a JSON array of exact, lower-case host names |
+| `STAGING_KEY_HOSTS` | a JSON array of exact, lower-case host names, without port, scheme, path or wildcard |
 
 `infra` writes each one to the Worker and to its Preview base settings
 (`previews_base_config`). When all three are in both places:
