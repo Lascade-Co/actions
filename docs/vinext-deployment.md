@@ -221,9 +221,9 @@ that let this Worker in. It is three secrets, which the runner knows only by nam
 
 - **`staging.<domain>`** keeps them on every deploy.
 - **Previews** get them from the base settings. Cloudflare copies those only into a new
-  Preview, so each run deletes the Preview and makes it again: its address is down for
-  that moment, and a changed host list reaches it with its next run. The base settings
-  may hold nothing else.
+  Preview, so each run deletes the Preview and makes it again: its address is down until
+  Cloudflare serves the new one, and a changed host list reaches it with its next run.
+  The base settings may hold nothing else.
 - **The shared token** is not sent, and is removed where it still is.
 - **In the app,** global `fetch` sends the key to `https` addresses in the list and
   nowhere else, `staging-*` names included. Each redirect is judged by itself. If the

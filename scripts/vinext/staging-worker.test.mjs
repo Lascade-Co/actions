@@ -227,12 +227,14 @@ test('a placeholder with only the staging key on it is still the placeholder, fo
   await assert.rejects(shownOnStaging({ ...site, worker: 'example-web-staging' }, cloudflare([...key, { type: 'kv_namespace', name: 'KV' }])), { code: 'not-ours' });
 });
 
-test('an answer about the key that says nothing stops the run, and a passing fault is asked again', async () => {
+test('an answer about the key that says nothing stops the run, and a passing fault is asked again', async t => {
+  t.mock.method(console, 'log', () => {});
   const seen = [];
+  let held = [];
   const cloudflare = (...results) => async path => {
     if (path.endsWith('/deployments')) return serving;
     if (path.includes('/versions?')) return { items: path.endsWith('&page=1') ? [{ id: 'v1', metadata: { created_on: '2026-01-01T00:00:00Z' } }] : [] };
-    if (path.includes('/versions/')) return { resources: { bindings: [] } };
+    if (path.includes('/versions/')) return { resources: { bindings: held.map(name => ({ type: 'secret_text', name })) } };
     seen.push(path);
     const result = results.length > 1 ? results.shift() : results[0];
     if (typeof result === 'number') throw new Error(`API request failed (${result}) at ${path}`);
@@ -240,7 +242,11 @@ test('an answer about the key that says nothing stops the run, and a passing fau
   };
   const { waited, pause } = pauses();
   for (const odd of [null, undefined, [], 'x']) await assert.rejects(stagingKey(plan, { cloudflare: cloudflare(odd), pause }), /unexpected answer/);
+  // Today's deploys go on with a token that may not read this, unless there is a key.
+  for (const status of [400, 401, 403, 404]) assert.equal(await stagingKey(plan, { cloudflare: cloudflare(status), pause }), false);
+  held = stagingKeyNames.slice(0, 1);
   await assert.rejects(stagingKey(plan, { cloudflare: cloudflare(403), pause }), /403/);
+  held = [];
   assert.deepEqual(waited, []);
   assert.equal(await stagingKey(plan, { cloudflare: cloudflare(503, { id: 'w', previews_base_config: null }), pause }), false);
   assert.deepEqual([waited, seen.at(-1)], [[500], `/accounts/${account}/workers/workers/example-web-staging`]);

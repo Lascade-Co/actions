@@ -206,16 +206,17 @@ export async function deployNative(plan, { config, configPath, secrets, previewS
     if (nativePreview) {
       const previewPath = `/accounts/${plan.project.account_id}/workers/workers/${plan.project.worker_name}/previews/${encodeURIComponent(plan.project.preview_name)}`;
       let preview, deployment;
-      for (let attempt = 0; attempt < 6; attempt++) {
+      // With a key the Preview is always a new one, whose address may be listed late.
+      const looks = key ? 11 : 6;
+      for (let attempt = 0; attempt < looks; attempt++) {
         try {
           preview = await cloudflare(previewPath);
           deployment = await cloudflare(`${previewPath}/deployments/latest`);
         } catch (error) {
           if (!/^API request failed \(404\)/.test(error.message)) throw error;
         }
-        // With a key the Preview is always a new one, whose address may be listed late.
         if (deployment?.annotations?.['workers/tag'] === tag && (!key || !previewUrl || previewUrl(preview?.urls ?? []))) break;
-        if (attempt < 5) await pause(2000);
+        if (attempt < looks - 1) await pause(2000);
       }
       assert(preview?.name === plan.project.preview_name && typeof preview.id === 'string' && typeof deployment?.id === 'string', 'Cloudflare returned a different Preview deployment');
       // With `previewUrl` the caller judges the addresses, none at all included.

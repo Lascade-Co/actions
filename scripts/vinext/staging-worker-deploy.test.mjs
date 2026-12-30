@@ -537,7 +537,7 @@ test('with a key, the Preview base settings may hold nothing else', async t => {
     assert.deepEqual(state.calls, []);
   }
   // Settings that do nothing are fine, and without a key nobody minds.
-  const idle = world(t, withKey({ base: baseWith(undefined, {}, { logpush: false, limits: {}, tail_consumers: [], placement: null, observability: { enabled: false, head_sampling_rate: 1 } }) }));
+  const idle = world(t, withKey({ base: baseWith(undefined, { OLD: null }, { logpush: false, limits: {}, tail_consumers: [], placement: null, observability: { enabled: false, head_sampling_rate: 1 } }) }));
   assert.equal((await run(idle, forPull())).staging_state, 'deployed');
   const keyless = world(t, { base: baseWith([], { OTHER: { type: 'plain_text' } }) });
   assert.equal((await run(keyless, forPull())).staging_state, 'deployed');
@@ -584,6 +584,6 @@ test('a project may not use the names of the key', () => {
 test('the address of a Preview made anew may be listed a little later', async t => {
   const urls = [];
   let looks = 0;
-  const state = world(t, withKey({ urls, on: ({ path, state: now }) => { if (now.calls.length && path?.endsWith('/previews/pr-42') && ++looks === 3) urls.push('https://pr-42.staging.example.com'); } }));
+  const state = world(t, withKey({ urls, on: ({ path, state: now }) => { if (now.calls.length && path?.endsWith('/previews/pr-42') && ++looks === 9) urls.push('https://pr-42.staging.example.com'); } }));
   assert.equal((await run(state, forPull())).preview_url, 'https://pr-42.staging.example.com');
 });

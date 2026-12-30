@@ -150,12 +150,19 @@ const isSet = value => (value && typeof value === 'object'
 // Whether the staging Worker has a key of its own: the three secrets, on the Worker
 // (`held`) and in the Preview base settings, from where a new Preview takes them. Only
 // names are looked at. Half a key is refused, and so is anything else in the base
-// settings of a Worker with a key, since every Preview would get that too.
+// settings of a Worker with a key, since every Preview would get that too. A deploy
+// token that may not read those settings matters only when the Worker holds a key.
 async function hasKey({ account_id, worker }, held, cloudflare, pause) {
-  const found = await patiently(() => cloudflare(`/accounts/${account_id}/workers/workers/${worker}`), { pause });
+  let found;
+  try { found = await patiently(() => cloudflare(`/accounts/${account_id}/workers/workers/${worker}`), { pause }); }
+  catch (error) {
+    if (!/^API request failed \((?:400|401|403|404)\)/.test(error.message) || stagingKeyNames.some(name => held.includes(name))) throw error;
+    console.log(`The deploy token could not read the Preview base settings of ${worker}, which holds no staging key: none is used.`);
+    return false;
+  }
   assert(found && typeof found === 'object' && !Array.isArray(found), `Cloudflare gave an unexpected answer about the Worker ${worker}`);
   const { env, ...others } = found.previews_base_config ?? {};
-  const base = env ?? {};
+  const base = Object.fromEntries(Object.entries(env ?? {}).filter(([, binding]) => binding));
   const missing = {
     'on the Worker': stagingKeyNames.filter(name => !held.includes(name)),
     'in its Preview base settings': stagingKeyNames.filter(name => base[name]?.type !== 'secret_text'),
