@@ -3,7 +3,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { assert, staticWorkerName } from './config.mjs';
+import { assert, staticWorkerName, warnDroppedVars } from './config.mjs';
 import { deployStaticWorker, validateStaticWorker } from './static-worker.mjs';
 import { readSecrets, selectValues, validateBundle, validateD1Migrations, run } from './build.mjs';
 import { assertBaseWorker, assertGrantedByMain } from './source.mjs';
@@ -38,6 +38,7 @@ export async function isCurrent(plan, github) {
 export function cloudflareEnvironment(plan, env) {
   const childEnv = { ...env, CLOUDFLARE_ACCOUNT_ID: plan.project.account_id, WRANGLER_SEND_METRICS: 'false', CI: 'true' };
   for (const key of Object.keys(childEnv)) if (key === 'CLOUDFLARE_ENV' || key === 'GH_TOKEN' || key === 'GITHUB_TOKEN' || key.startsWith('INFISICAL_') || stagingAccessNames.includes(key) || plan.project.runtime_secrets.includes(key)) delete childEnv[key];
+  for (const name of plan.project.kept_secrets ?? []) delete childEnv[name];
   return childEnv;
 }
 
@@ -153,19 +154,37 @@ export async function activeOrUndefined(cloudflare, workerPath) {
   }
 }
 
-export async function deployNative(plan, { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId, previewUrl }) {
+function checkKeptSecrets(plan, bindings) {
+  for (const name of plan.project.kept_secrets ?? []) {
+    assert(bindings.some(binding => binding.type === 'secret_text' && binding.name === name),
+      `Production Worker is missing required secret ${name}. Set it on the Worker before deploying`);
+  }
+}
+
+async function checkVersions(plan, cloudflare, workerPath, latest, before, config) {
+  const active = new Set(before.versions.map(version => version.version_id));
+  const liveBindings = [];
+  for (const id of new Set([latest.id, ...active])) {
+    const version = await cloudflare(`${workerPath}/versions/${id}`);
+    const bindings = version.resources?.bindings;
+    assertSecretBindings(bindings, config.secrets.required);
+    if (id === latest.id) checkKeptSecrets(plan, bindings);
+    if (active.has(id)) liveBindings.push(...bindings);
+  }
+  if (plan.target === 'production') warnDroppedVars(liveBindings, config.vars);
+}
+
+export async function deployNative(plan, { config, configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId, previewUrl }) {
   // Staging (stg), PR and shared Previews never change the active production deployment.
   const nativePreview = ['staging', 'pr', 'shared'].includes(plan.target);
   const workerPath = `/accounts/${plan.project.account_id}/workers/scripts/${plan.project.worker_name}`;
   const before = await activeOrUndefined(cloudflare, workerPath);
+  if (plan.target === 'production' && !before) checkKeptSecrets(plan, []);
   if (plan.target === 'production' && before) {
     const versions = await listVersions(cloudflare, workerPath);
     const latest = newest(versions);
     assert(latest, 'Existing Worker has no version history');
-    for (const id of new Set([latest.id, ...before.versions.map(version => version.version_id)])) {
-      const version = await cloudflare(`${workerPath}/versions/${id}`);
-      assertSecretBindings(version.resources?.bindings, plan.project.runtime_secrets);
-    }
+    await checkVersions(plan, cloudflare, workerPath, latest, before, config);
   }
   const directory = mkdtempSync(join(tmpdir(), 'vinext-secrets-'));
   try {
@@ -174,8 +193,9 @@ export async function deployNative(plan, { configPath, secrets, previewSecrets, 
     // A PR head branch may be long or contain `/`; the PR number is a safe tag.
     const tag = plan.target === 'shared' ? runTag(runId, randomUUID()) : `${plan.target === 'pr' ? `pr-${plan.pr_number}` : plan.branch}-${randomUUID()}`;
     const childEnv = cloudflareEnvironment(plan, env);
+    const args = deploymentArgs(plan, configPath, secretsPath, tag);
     if (!await beforeApp(childEnv)) return { state: 'superseded' };
-    execute(process.execPath, [wranglerBin, ...deploymentArgs(plan, configPath, secretsPath, tag)], {
+    execute(process.execPath, [wranglerBin, ...args], {
       cwd: dirname(configPath), env: childEnv,
       ...(nativePreview ? { stdio: ['ignore', 'ignore', 'inherit'] } : {}),
     });
@@ -223,7 +243,7 @@ export async function deployNative(plan, { configPath, secrets, previewSecrets, 
     }
     assert(uploaded?.id === after.versions[0].version_id, 'Production active version differs from the uploaded source');
     const version = await cloudflare(`${workerPath}/versions/${after.versions[0].version_id}`);
-    assertRequiredSecretBindings(version.resources?.bindings, plan.project.runtime_secrets);
+    assertRequiredSecretBindings(version.resources?.bindings, config.secrets.required);
     return { state: 'deployed', version_id: after.versions[0].version_id };
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
@@ -271,14 +291,17 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
   const { configPath } = bundle;
   validateD1Migrations(bundleRoot, plan);
   // A source that opted in to a static companion Worker must stage its assets.
-  if (staticWorkerName(plan)) validateStaticWorker(bundleRoot);
+  const assets = staticWorkerName(plan) && validateStaticWorker(bundleRoot);
   // Freshness is checked right before the app upload. When the source opted in
   // (production only), the static companion deploys first and freshness is
   // checked again, so a superseded release never reaches the app Worker.
   const beforeApp = async childEnv => {
     if (!await isCurrent(plan, github)) return false;
-    if (!staticWorkerName(plan)) return true;
-    deployStaticWorker(plan, { bundleRoot, wranglerBin, env: childEnv, execute });
+    // Both production paths have inspected the remote versions at this point.
+    if (plan.target === 'production' && applyD1Migrations(plan, { bundleRoot, wranglerBin, env, execute }) &&
+        !await isCurrent(plan, github)) return false;
+    if (!assets) return true;
+    deployStaticWorker(plan, { assets, wranglerBin, env: childEnv, execute });
     return isCurrent(plan, github);
   };
   // Re-sanitize on the clean runner, not just in the application build job.
@@ -290,10 +313,10 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
   // A shared plan is checked in deployShared, once it is known what is shown.
   if (plan.target !== 'shared' && !await isCurrent(plan, github)) return { state: 'superseded' };
   // An unmerged PR's SQL never runs; prepare already refuses PR plans with migrations.
-  const migrated = ['pr', 'shared'].includes(plan.target) ? false : applyD1Migrations(plan, { bundleRoot, wranglerBin, env, execute });
+  const migrated = plan.target === 'staging' && applyD1Migrations(plan, { bundleRoot, wranglerBin, env, execute });
   if (migrated && !await isCurrent(plan, github)) return { state: 'superseded' };
-  const native = { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId };
-  if (stagingDeploy && plan.target !== 'production' && plan.project.preview_mode === 'native') return stagingDeploy(plan, { ...native, config });
+  const native = { config, configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId };
+  if (stagingDeploy && plan.target !== 'production' && plan.project.preview_mode === 'native') return stagingDeploy(plan, native);
   if (plan.target === 'shared') {
     const result = await deployShared(plan, native);
     // For main a newer push asks again. Nothing does for a pull request, and a
@@ -325,18 +348,16 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
   const latest = newest(versions);
   assert(latest, 'Initialize the Worker once before enabling central deployments');
   const priorPreview = newest(versions, 'dev');
-  for (const id of new Set([latest.id, ...before.versions.map(v => v.version_id)])) {
-    const version = await cloudflare(`${workerPath}/versions/${id}`);
-    assertSecretBindings(version.resources?.bindings, plan.project.runtime_secrets);
-  }
+  await checkVersions(plan, cloudflare, workerPath, latest, before, config);
   const directory = mkdtempSync(join(tmpdir(), 'vinext-secrets-'));
   try {
     const secretsPath = join(directory, 'secrets.json');
     writeFileSync(secretsPath, JSON.stringify(secrets), { mode: 0o600, flag: 'wx' });
     const tag = `${plan.branch}-${randomUUID()}`;
     const childEnv = cloudflareEnvironment(plan, env);
+    const args = deploymentArgs(plan, configPath, secretsPath, tag);
     if (!await beforeApp(childEnv)) return { state: 'superseded' };
-    execute(process.execPath, [wranglerBin, ...deploymentArgs(plan, configPath, secretsPath, tag)], { cwd: dirname(configPath), env: childEnv });
+    execute(process.execPath, [wranglerBin, ...args], { cwd: dirname(configPath), env: childEnv });
     let uploaded;
     let afterVersions;
     for (let attempt = 0; attempt < 6; attempt++) {
@@ -354,7 +375,7 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
       assert(after.versions.length === 1 && after.versions[0].version_id === uploaded.id && after.versions[0].percentage === 100, 'Production version is not receiving 100% traffic');
       assert(newest(afterVersions, 'dev')?.id === priorPreview?.id, 'Production deploy changed the dev preview alias');
       const version = await cloudflare(`${workerPath}/versions/${uploaded.id}`);
-      assertRequiredSecretBindings(version.resources?.bindings, plan.project.runtime_secrets);
+      assertRequiredSecretBindings(version.resources?.bindings, config.secrets.required);
     }
     return { state: 'deployed', version_id: uploaded.id };
   } finally { rmSync(directory, { recursive: true, force: true }); }

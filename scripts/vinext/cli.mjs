@@ -5,7 +5,7 @@ import { assertBaseWorker, assertGrantedByMain, assertProjectSlugOnMain, fetchSo
 import { build } from './build.mjs';
 import { assertAppSlug, deletePreview, deploy, request, isCurrent, previewCommentBody, stagingOnMain, upsertPreviewComment } from './deploy.mjs';
 import { exportSecrets, loadSecrets } from './secrets.mjs';
-import { nextDeployedPull } from './shared-preview.mjs';
+import { nextDeployedPull, workflowOnMain } from './shared-preview.mjs';
 import { deletePreviews, deployThroughStaging, hasStagingWorker, provenStagingWorker, stagingWorkerName } from './staging-worker.mjs';
 
 function output(name, value) {
@@ -95,6 +95,12 @@ try {
     assert(dispatchRoute(payload) === 'deploy', 'A closed pull request only deletes its Preview');
     // Whatever the target: a request names the project, but main decides which one it may be.
     if (project_slug) await assertProjectSlugOnMain(payload.repo, await mainHead(payload.repo, github), project_slug, github);
+    else if (dispatchTarget(payload) === 'production') {
+      const caller = /^\s*uses:\s*['"]?[^\s#]+\/vinext-deploy-trigger\.yml@/m;
+      const project = /^\s*project_slug:[ \t]*(['"]?)[a-zA-Z0-9_-]+\1[ \t]*(?:#.*)?$/m;
+      const configured = await workflowOnMain(payload.repo, await mainHead(payload.repo, github), [caller, project], github);
+      assert(!configured, "The request must match main's workflow. Supply its project_slug for production");
+    }
     const source = await fetchSourceFiles(payload, github);
     // Keyed on the target, not the branch: a PR whose head is main is still a PR Preview.
     const infisical_env = dispatchTarget(payload) === 'production' ? 'prod' : 'staging';

@@ -42,6 +42,20 @@ function aliasSource() {
 }
 const planFor = (payload, source = nativeSource()) => prepare(payload, projectFromSource(payload, source, values));
 
+test('dev needs a previews block when production keeps Worker secrets', () => {
+  const dev = { ...base, branch: 'dev', project_slug: '' };
+  const source = aliasSource();
+  const prepareDev = () => prepare(dev, projectFromSource(dev, source, {}));
+  source.wrangler.env.production.secrets = { required: [] };
+  assert.equal(prepareDev().project.preview_mode, 'alias');
+  source.wrangler.env.production.secrets.required.push('KEY');
+  assert.throws(prepareDev, /dev needs a previews block/);
+  assert.equal(planFor({ ...base, branch: 'dev' }, source).project.preview_mode, 'alias');
+  source.wrangler.kv_namespaces = source.wrangler.env.production.kv_namespaces;
+  source.wrangler.previews = { kv_namespaces: source.wrangler.env.staging.kv_namespaces };
+  assert.equal(prepareDev().project.preview_mode, 'native');
+});
+
 test('pr dispatch requires a valid pr_number and branch', () => {
   const accepted = validateDispatch(prPayload);
   assert.equal(accepted.pr_number, 42);

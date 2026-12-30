@@ -3,7 +3,8 @@
 The public runner contains deployment logic only. Each source repository owns its
 `wrangler.jsonc`, `package.json`, and caller workflow. The caller may supply an
 Infisical project slug when the app needs environment values, or omit it for an
-app with no build variables or runtime secrets.
+app that needs no Infisical values. Production can keep secrets already set
+on the Worker.
 No project registry or deployment manifest is stored here.
 
 | Source branch | Wrangler environment | Infisical environment | Runner action |
@@ -32,14 +33,18 @@ A main-only project omits `staging` in `wrangler.jsonc` and triggers only on
   bindings inside each environment because Cloudflare does not inherit them.
   The generated config is compared against this source configuration, then
   sanitized to a deployment-only bundle; executable hooks and routes are
-  discarded.
+  discarded. The build reports omitted `triggers` and `upload_source_maps`
+  from source and nonempty generated `triggers` once per key.
+  Production also reports each plain text or JSON variable on the
+  active production versions that the new configuration omits from `vars`.
+  These notices include names only.
 - For native Worker Previews, add a top-level `previews` block and pin Wrangler
   4.135.0 or later. The top level contains production bindings; `previews`
   contains staging bindings. Retain `env.staging` and `env.production` for the
   Vinext build, with matching bindings. The runner validates both source and
   generated configuration and uses the stable Preview name `stg` for `dev`.
   Without a `previews` block, the existing version-alias path is unchanged.
-- Native Preview projects derive runtime secret names from the selected
+- Native Preview projects with a project slug derive runtime secret names from the selected
   Infisical environment. The runner writes those names into top-level
   `secrets.required` in the sanitized bundle. Production deploy and Preview
   deployment both pass a temporary `--secrets-file` to the pinned Wrangler,
@@ -68,7 +73,8 @@ targets:
   Fewer bindings, another order, and settings that bind nothing (`cache`,
   `observability`) are fine.
 - The `project_slug` must be written as `project_slug: <name>` in a workflow file on
-  `main`. This holds for production too.
+  `main`. For production, the request must match main's workflow. If the file
+  calling the Vinext trigger names a project, supply its `project_slug`.
 
 Otherwise the run fails before the build, a pull request's `vinext/preview` status is
 red and the sealed log says what to merge.
@@ -367,6 +373,10 @@ Symlinks, nested directories, non-SQL files, duplicate bindings, and duplicate
 database identities are rejected. A D1 binding without `migrations_dir` is left
 untouched.
 
+Production checks the bundle, companion assets when enabled, and the latest
+and active Worker versions before applying SQL. It checks the source commit
+again after migrations and after a companion upload.
+
 The build runner copies those files into a reserved artifact directory and
 records their SHA-256 hashes. The deploy runner validates the files again and
 uses the project's pinned Wrangler to run `d1 migrations apply --remote` for
@@ -396,12 +406,26 @@ Infisical. Scope the Infisical machine identity to the intended projects.
 
 ## Infisical contract
 
-Omit `project_slug` (or pass an empty string) for an app without environment
+Omit `project_slug` (or pass an empty string) for an app without Infisical
 values. The runner skips Infisical authentication and network access and exports
 empty build/runtime JSON snapshots. It still validates the source Worker,
 account, bindings, exact commit, and deployment state. Both configuration lists
-must remain empty; omitting the slug cannot bypass required variables or secrets.
-Existing callers with a nonempty slug keep their Infisical behavior unchanged.
+must remain empty.
+
+Without a slug, list existing production Worker secret names in
+`env.production.secrets.required`, with or without a `previews` block. Set them
+on the Worker before deploying. The runner checks the latest version for these
+text secrets, refuses unlisted secrets on the latest or active versions, and
+checks the uploaded version again. Wrangler receives the names in top-level
+`secrets.required` and an empty secrets file.
+
+Production names stay out of Preview and staging configurations. Without a slug,
+a nonempty `env.staging.secrets.required` stops staging preparation and lists the
+missing names. Supply separate staging values through Infisical when needed.
+When production keeps secrets on the Worker, `dev` needs a `previews` block.
+
+With a nonempty slug, Infisical alone determines the application secret names
+and values for the selected environment.
 
 When a slug is supplied, the runner reads the caller's project, environment
 `staging` or `prod`, path

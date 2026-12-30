@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
-import { assert, validateStaticWorkerSource, behaviorKeys, bindingKeys, dispatchRoute, dispatchTarget, nonemptyValues, sameBehaviorValue, sourceEnvironment, validateDispatch, validateRateLimits, validateWorkerBehavior } from './config.mjs';
+import { assert, validateStaticWorkerSource, behaviorKeys, bindingKeys, dispatchRoute, dispatchTarget, nonemptyValues, omittedSourceSettings, previewSettings, sameBehaviorValue, sourceEnvironment, validateDispatch, validateRateLimits, validateWorkerBehavior } from './config.mjs';
 import { workflowOnMain } from './shared-preview.mjs';
 
+const keepsSecrets = wrangler => wrangler?.env?.production?.secrets?.required?.length;
+const needsPreviews = 'dev needs a previews block when production keeps secrets on the Worker';
 const noPlainVars = source => source.vars === undefined || (source.vars && typeof source.vars === 'object' && !Array.isArray(source.vars) && Object.keys(source.vars).length === 0);
 const behavior = source => Object.fromEntries(behaviorKeys.filter(key => source[key] !== undefined).map(key => [key, source[key]]));
 
@@ -84,6 +86,8 @@ export async function fetchSourceFiles(payload, github) {
 export function projectFromSource(payload, { pkg, wrangler, submodule_repos }, values) {
   validateDispatch(payload);
   assert(pkg && typeof pkg === 'object' && wrangler && typeof wrangler === 'object', 'Missing source package or Wrangler configuration');
+  const omitted_settings = omittedSourceSettings(wrangler);
+  wrangler = { ...wrangler, previews: previewSettings(wrangler.previews) };
   const manager = /^((?:pnpm|npm|yarn))@[0-9]+\.[0-9]+\.[0-9]+(?:\+sha[0-9]+\.[a-f0-9]+)?$/.exec(pkg.packageManager ?? '')?.[1];
   assert(manager, 'Pin packageManager in source package.json');
   const wranglerVersion = pkg.devDependencies?.wrangler ?? pkg.dependencies?.wrangler;
@@ -99,6 +103,11 @@ export function projectFromSource(payload, { pkg, wrangler, submodule_repos }, v
   const target = dispatchTarget(payload);
   // The previews block is each repository's runner-side opt-in to PR Previews.
   assert(!['pr', 'shared'].includes(target) || nativePreview, 'PR Previews require a native previews block in the source Wrangler configuration');
+  const required = payload.project_slug ? undefined : wrangler.env?.[sourceEnvironment(target)]?.secrets?.required;
+  if (!payload.project_slug && target !== 'production' && keepsSecrets(wrangler)) {
+    assert(nativePreview, needsPreviews);
+    console.warn('Staging has no access to secrets kept on the production Worker. Supply separate staging values through project_slug if needed');
+  }
   const productionBehavior = behavior(wrangler);
   validateRateLimits(wrangler.ratelimits);
   validateWorkerBehavior(productionBehavior);
@@ -145,7 +154,9 @@ export function projectFromSource(payload, { pkg, wrangler, submodule_repos }, v
     package_manager: manager, wrangler_version: wranglerVersion,
     working_directory: '.', bundle_directory: 'dist', generated_config: 'dist/server/wrangler.json',
     build_script: 'build:vinext', check_scripts: ['check:deploy'], submodule_repos,
+    ...(omitted_settings.length ? { omitted_settings } : {}),
     build_variables: build, runtime_secrets: runtime,
+    ...(required !== undefined ? { kept_secrets: required } : {}),
     preview_mode: nativePreview ? 'native' : 'alias', preview_name: nativePreview ? target === 'pr' ? `pr-${payload.pr_number}` : target === 'shared' ? 'staging' : 'stg' : undefined,
     preview_config: nativePreview ? wrangler.previews : undefined,
     environments,
@@ -239,6 +250,7 @@ async function wranglerOnMain({ repo, project }, github) {
 export async function assertGrantedByMain(plan, github) {
   const main = await wranglerOnMain(plan, github);
   const native = plan.project.preview_mode === 'native';
+  if (!native && !plan.infisical_project_slug) assert(!keepsSecrets(main), needsPreviews);
   const granted = native ? main?.previews : main?.env?.staging;
   const beyond = previewBindingsBeyond(native ? plan.project.preview_config : plan.project.environments.staging.bindings, granted);
   assert(beyond.length === 0 || !native || granted, `No Preview: main has no previews block yet. Merge the block to main first, in a pull request without pr_previews: true; pull requests get Previews from then on`);

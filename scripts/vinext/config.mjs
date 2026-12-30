@@ -203,6 +203,13 @@ export function prepare(payload, project) {
   for (const key of ['build_variables', 'runtime_secrets']) {
     assert(Array.isArray(project[key]) && new Set(project[key]).size === project[key].length && project[key].every(v => variable.test(v) && !reserved.test(v)), `Invalid ${key}`);
   }
+  if (project.kept_secrets !== undefined) {
+    const names = project.kept_secrets;
+    assert(!slug && Array.isArray(names) && new Set(names).size === names.length &&
+      names.every(name => typeof name === 'string' && variable.test(name) && !reserved.test(name) && !name.startsWith('NEXT_PUBLIC_')),
+    'Invalid Worker secrets.required list');
+    assert(target === 'production' || !names.length, `Staging is missing required secrets ${names.join(', ')}. Supply staging values through project_slug`);
+  }
   assert(project.runtime_secrets.every(v => !project.build_variables.includes(v) && !v.startsWith('NEXT_PUBLIC_')), 'Runtime secrets must not overlap public/build variables');
   validateStaticWorkerSource(project.static_worker, project.worker_name);
   const assetBinding = project.asset_binding ?? 'ASSETS';
@@ -224,7 +231,7 @@ export function prepare(payload, project) {
   assert(stageKv.every(a => !prodKv.some(b => a.id === b.id)), 'Staging and production must use distinct KV namespaces');
   const resourceNames = new Set([assetBinding]);
   for (const environment of Object.values(project.environments)) for (const name of resourceBindingNames(environment.bindings)) resourceNames.add(name);
-  assert(project.runtime_secrets.every(name => !resourceNames.has(name)), 'Runtime secret name collides with a Worker resource binding');
+  assert((project.kept_secrets ?? project.runtime_secrets).every(name => !resourceNames.has(name)), 'Runtime secret name collides with a Worker resource binding');
   assertNoInfisicalValues(project, slug);
   const environment = project.environments[environmentName];
   // An unmerged PR's SQL must never run against a shared (or production) D1 database.
@@ -249,10 +256,42 @@ function deploymentBindings(bindings) {
   }) };
 }
 
+// Each job prepares the source. Carry only key names and report them once
+// when the build reads the generated configuration.
+const omittedSettings = ['triggers', 'upload_source_maps'];
+export function omittedSourceSettings(config) {
+  const settings = [config, config.previews, config.env?.production, config.env?.staging];
+  return omittedSettings.filter(key => settings.some(level => Object.hasOwn(level ?? {}, key)));
+}
+
+export function warnDroppedSettings(config, sourceKeys = []) {
+  // The build can emit empty triggers and enable source maps by default.
+  for (const key of omittedSettings) {
+    if (sourceKeys.includes(key) || (key === 'triggers' && (!empty(config.triggers) || !empty(config.previews?.triggers)))) {
+      console.warn(`Omitting ${key} from the Worker configuration`);
+    }
+  }
+}
+
+export function previewSettings(previews) {
+  if (!plainObject(previews)) return previews;
+  return Object.fromEntries(Object.entries(previews).filter(([key]) => !omittedSettings.includes(key)));
+}
+
+export function warnDroppedVars(bindings, vars = {}) {
+  const reported = new Set();
+  for (const { type, name } of bindings) {
+    if (!['plain_text', 'json'].includes(type) || typeof name !== 'string' || Object.hasOwn(vars ?? {}, name) || reported.has(name)) continue;
+    reported.add(name);
+    console.warn(`Omitting live Worker variable ${JSON.stringify(name)} from the new configuration`);
+  }
+}
+
 // Only deployment data crosses the build/deploy boundary. Never run build hooks
 // or use local files referenced by a caller-controlled Wrangler configuration.
 export function sanitizeConfig(config, plan) {
   const p = plan.project;
+  config = { ...config, previews: previewSettings(config.previews) };
   assert(config.name === p.worker_name && config.account_id === p.account_id, 'Built account or Worker differs from registered destination');
   assert(config.targetEnvironment === undefined || config.targetEnvironment === sourceEnvironment(plan.target), 'Wrong build target');
   for (const key of ['build', 'alias', 'env', 'migrations', 'unsafe', 'containers']) assert(empty(config[key]), `Unsupported generated config: ${key}`);
@@ -265,7 +304,9 @@ export function sanitizeConfig(config, plan) {
   assert(typeof config.main === 'string' && /\.(m?js)$/.test(config.main), 'Missing built Worker entry');
   assert(config.assets && typeof config.assets.directory === 'string', 'Missing built assets');
   if (p.preview_mode === 'native') assert(config.assets.binding === (p.asset_binding ?? 'ASSETS') && !p.runtime_secrets.includes(config.assets.binding), 'Built asset binding differs from source or collides with a runtime secret');
-  for (const key of p.runtime_secrets) assert(!Object.hasOwn(config.vars ?? {}, key), 'Runtime secret found in plaintext vars');
+  const required = p.kept_secrets ?? p.runtime_secrets;
+  assert(!p.kept_secrets?.includes(config.assets.binding), 'Asset binding collides with a Worker secret');
+  for (const key of required) assert(!Object.hasOwn(config.vars ?? {}, key), 'Runtime secret found in plaintext vars');
   // Native Preview bundles are validated again after sanitization. Their
   // top-level bindings have intentionally been restored to production while
   // the staging bindings remain under `previews`.
@@ -305,6 +346,6 @@ export function sanitizeConfig(config, plan) {
     assert(empty(config.previews), 'Legacy alias build must not configure native Previews');
   }
   // Domains/routes are managed outside this runner; omit instead of clearing.
-  result.secrets = { required: p.runtime_secrets };
+  result.secrets = { required };
   return result;
 }

@@ -119,6 +119,12 @@ test('closing a pull request deletes only on the Worker and account that main na
   for (const main of [config({}), null]) assert.equal((await resolveCleanup(payload, closing(main))).plan.project.worker_name, 'example-web');
 });
 
+test('dev uses a previews block for Worker secrets declared on main', async () => {
+  const main = { ...config(), env: { production: { secrets: { required: ['KEY'] } } } };
+  await assert.rejects(assertGrantedByMain(alias({}), github({ main })), /dev needs a previews block/);
+  await assertGrantedByMain({ ...alias({}), infisical_project_slug: 'example' }, github({ main }));
+});
+
 test('without a previews block, dev is held to env.staging on main', async () => {
   const main = { ...config(), env: { staging: { r2_buckets: [bucket] } } };
   await assertGrantedByMain(alias({ r2_buckets: [bucket] }), github({ main }));
@@ -158,13 +164,13 @@ test('a deploy refuses before anything is uploaded', async () => {
   }), /DATA \(r2_buckets\)/);
 });
 
-test('CLI prepare reads nothing from Infisical for a project main does not name', async t => {
+test("CLI prepare requires the request to match main's workflow", async t => {
   const root = mkdtempSync(join(tmpdir(), 'vinext-grants-'));
   const saved = { env: { ...process.env }, argv: process.argv[2], code: process.exitCode, fetch: globalThis.fetch };
   const errors = [], hosts = [];
   t.mock.method(console, 'error', line => errors.push(line));
   t.mock.method(console, 'log', () => {});
-  const respond = github({ workflow: 'project_slug: example-web\n' });
+  let respond = github({ workflow: 'project_slug: example-web\n' });
   const wrangler = { ...config({}), env: { staging: { name: 'example-web' }, production: { name: 'example-web' } } };
   const pkg = { packageManager: 'pnpm@10.0.0', devDependencies: { wrangler: '4.176.0' }, scripts: { 'check:deploy': 'x', 'build:vinext': 'x' } };
   globalThis.fetch = async value => {
@@ -199,6 +205,18 @@ test('CLI prepare reads nothing from Infisical for a project main does not name'
       assert.equal(await run('example-web', { sha, branch }), undefined, errors.join());
       assert.equal(await run('', { sha, branch }), undefined, errors.join());
     }
+    const trigger = '    uses: Lascade-Co/actions/.github/workflows/vinext-deploy-trigger.yml@main';
+    for (const slug of [undefined, '']) {
+      respond = github({ workflow: `${trigger}\n    with:\n      project_slug: "example-web" # selected\n` });
+      assert.equal(await run(slug, { sha, branch: 'main' }), 1);
+      assert.match(errors.join(), /request must match main's workflow/);
+      assert.equal(hosts.includes('infisical.example'), false);
+      assert.equal(await run(slug, { sha, branch: 'dev' }), undefined, errors.join());
+      assert.equal(await run(slug), undefined, errors.join());
+    }
+    respond = github({ workflow: `${trigger}\n    with:\n      project_slug: ''\n      # project_slug: example-web` });
+    assert.equal(await run('', { sha, branch: 'main' }), undefined, errors.join());
+    respond = github({ workflow: 'project_slug: example-web\n' });
     assert.equal(await run('example-web'), undefined, errors.join());
     assert.equal(hosts.includes('infisical.example'), true);
     assert.match(readFileSync(join(root, 'out'), 'utf8'), /^plan=/m);
