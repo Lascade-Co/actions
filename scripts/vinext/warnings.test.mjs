@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { prepare, sanitizeConfig } from './config.mjs';
+import { validateBundle } from './build.mjs';
+import { prepare } from './config.mjs';
 import { projectFromSource } from './source.mjs';
 import { deploy } from './deploy.mjs';
 
@@ -22,12 +23,27 @@ function planFor(source = {}, production = {}) {
   return prepare(payload, projectFromSource(payload, { pkg, wrangler, submodule_repos: [] }, {}));
 }
 
+function checkBuild(t, plan, config) {
+  const root = mkdtempSync(join(tmpdir(), 'vinext-build-warnings-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'server'));
+  mkdirSync(join(root, 'client'));
+  writeFileSync(join(root, 'server/index.mjs'), 'export default {}');
+  const path = join(root, 'server/wrangler.json');
+  writeFileSync(path, JSON.stringify({ ...generated, ...config }));
+  const clean = validateBundle(root, plan, true).config;
+  writeFileSync(path, JSON.stringify(clean));
+  assert.deepEqual(validateBundle(root, plan).config, clean);
+  return clean;
+}
+
 test('report omitted settings once per key across source and generated config', t => {
   const warnings = t.mock.method(console, 'warn', () => {});
   const triggers = { crons: ['example-value'] };
   const plan = planFor({ triggers }, { triggers, upload_source_maps: false });
-  const clean = sanitizeConfig({ ...generated, triggers }, plan);
-  assert.deepEqual(sanitizeConfig(clean, plan), clean);
+  planFor({ triggers }, { triggers, upload_source_maps: false });
+  assert.equal(warnings.mock.callCount(), 0);
+  const clean = checkBuild(t, plan, { triggers });
   assert.equal(Object.hasOwn(clean, 'triggers'), false);
   assert.equal(Object.hasOwn(clean, 'upload_source_maps'), false);
   assert.deepEqual(warnings.mock.calls.map(c => c.arguments), [
@@ -36,16 +52,35 @@ test('report omitted settings once per key across source and generated config', 
   ]);
 });
 
-test('report generated-only settings and omit them from both native levels', t => {
+test('report empty settings in source and omit generated defaults from both native levels', t => {
   const warnings = t.mock.method(console, 'warn', () => {});
-  const plan = planFor({ previews: { triggers: {} } });
-  const clean = sanitizeConfig({ ...generated, upload_source_maps: true, previews: { upload_source_maps: true } }, plan);
+  const plan = planFor({ previews: { triggers: {} }, upload_source_maps: false });
+  assert.equal(warnings.mock.callCount(), 0);
+  const clean = checkBuild(t, plan, { upload_source_maps: true, previews: { upload_source_maps: true } });
   assert.deepEqual(clean.previews, {});
   assert.equal(Object.hasOwn(clean, 'upload_source_maps'), false);
   assert.equal(warnings.mock.callCount(), 2);
 });
 
-for (const native of [false, true]) test(`report missing live plain variables by name once (native=${native})`, async t => {
+test('generated defaults are omitted quietly', t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const plan = planFor({ previews: {} });
+  const clean = checkBuild(t, plan, { triggers: {}, upload_source_maps: true, previews: { triggers: { crons: [] } } });
+  assert.deepEqual(clean.previews, {});
+  assert.equal(Object.hasOwn(clean, 'triggers'), false);
+  assert.equal(Object.hasOwn(clean, 'upload_source_maps'), false);
+  assert.equal(warnings.mock.callCount(), 0);
+});
+
+test('report nonempty generated triggers once across both native levels and validation passes', t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const plan = planFor({ previews: {} });
+  const triggers = { crons: ['example-value'] };
+  checkBuild(t, plan, { triggers, upload_source_maps: true, previews: { triggers } });
+  assert.deepEqual(warnings.mock.calls.map(c => c.arguments), [['Omitting triggers from the Worker configuration']]);
+});
+
+for (const native of [false, true]) test(`report missing plain variables once from active versions only (native=${native})`, async t => {
   const warnings = t.mock.method(console, 'warn', () => {});
   const plan = planFor(native ? { previews: {} } : {});
   const bundleRoot = mkdtempSync(join(tmpdir(), 'vinext-warnings-'));
@@ -69,7 +104,12 @@ for (const native of [false, true]) test(`report missing live plain variables by
   const cloudflare = async path => {
     const ids = tag ? ['new'] : ['first', 'second'];
     if (path.endsWith('/deployments')) return { deployments: [{ versions: ids.map(version_id => ({ version_id, percentage: 100 / ids.length })) }] };
-    if (path.includes('/versions?')) return { items: path.endsWith('page=1') ? ids.map(id => ({ id, metadata: { created_on: '2025-01-01' }, annotations: { 'workers/tag': tag } })) : [] };
+    if (path.includes('/versions?')) {
+      const history = ids.map(id => ({ id, metadata: { created_on: '2025-01-01' }, annotations: { 'workers/tag': tag } }));
+      if (!tag) history.push({ id: 'inactive', metadata: { created_on: '2025-01-02' } });
+      return { items: path.endsWith('page=1') ? history : [] };
+    }
+    if (path.endsWith('/versions/inactive')) return { resources: { bindings: [{ name: 'INACTIVE', type: 'plain_text' }] } };
     return { resources: { bindings: tag ? [] : bindings } };
   };
   const execute = (_, args) => {

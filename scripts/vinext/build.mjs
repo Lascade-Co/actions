@@ -2,7 +2,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, re
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { assert, inside, sanitizeConfig, sourceEnvironment, staticWorkerName } from './config.mjs';
+import { assert, inside, sanitizeConfig, sourceEnvironment, staticWorkerName, warnDroppedSettings } from './config.mjs';
 import { validateStaticWorker } from './static-worker.mjs';
 
 export function readSecrets(file) {
@@ -147,11 +147,13 @@ export function inspectTree(root, ignoreEnvironmentFiles = false) {
   }
 }
 
-export function validateBundle(root, plan, ignoreEnvironmentFiles = false) {
-  inspectTree(root, ignoreEnvironmentFiles);
+export function validateBundle(root, plan, fromBuild = false) {
+  inspectTree(root, fromBuild);
   const configRel = relative(plan.project.bundle_directory, plan.project.generated_config);
   const configPath = inside(root, configRel);
-  const config = sanitizeConfig(JSON.parse(readFileSync(configPath, 'utf8')), plan);
+  const generated = JSON.parse(readFileSync(configPath, 'utf8'));
+  if (fromBuild) warnDroppedSettings(generated, plan.project.omitted_settings);
+  const config = sanitizeConfig(generated, plan);
   const entry = inside(root, relative(root, resolve(dirname(configPath), config.main)));
   const assets = inside(root, relative(root, resolve(dirname(configPath), config.assets.directory)));
   assert(lstatSync(entry).isFile() && lstatSync(assets).isDirectory(), 'Worker entry or assets missing');

@@ -256,16 +256,21 @@ function deploymentBindings(bindings) {
   }) };
 }
 
-// The source and build are read in separate jobs. Carry only the names already
-// reported, so a setting copied into the build produces a single warning.
+// Each job prepares the source. Carry only key names and report them once
+// when the build reads the generated configuration.
 const omittedSettings = ['triggers', 'upload_source_maps'];
-export function warnDroppedSettings(config, reported = []) {
+export function omittedSourceSettings(config) {
   const settings = [config, config.previews, config.env?.production, config.env?.staging];
-  const found = omittedSettings.filter(key => settings.some(level => Object.hasOwn(level ?? {}, key)));
-  for (const key of found) {
-    if (!reported.includes(key)) console.warn(`Omitting ${key} from the Worker configuration`);
+  return omittedSettings.filter(key => settings.some(level => Object.hasOwn(level ?? {}, key)));
+}
+
+export function warnDroppedSettings(config, sourceKeys = []) {
+  // The build can emit empty triggers and enable source maps by default.
+  for (const key of omittedSettings) {
+    if (sourceKeys.includes(key) || (key === 'triggers' && (!empty(config.triggers) || !empty(config.previews?.triggers)))) {
+      console.warn(`Omitting ${key} from the Worker configuration`);
+    }
   }
-  return found;
 }
 
 export function previewSettings(previews) {
@@ -286,7 +291,6 @@ export function warnDroppedVars(bindings, vars = {}) {
 // or use local files referenced by a caller-controlled Wrangler configuration.
 export function sanitizeConfig(config, plan) {
   const p = plan.project;
-  warnDroppedSettings(config, p.omitted_settings);
   config = { ...config, previews: previewSettings(config.previews) };
   assert(config.name === p.worker_name && config.account_id === p.account_id, 'Built account or Worker differs from registered destination');
   assert(config.targetEnvironment === undefined || config.targetEnvironment === sourceEnvironment(plan.target), 'Wrong build target');

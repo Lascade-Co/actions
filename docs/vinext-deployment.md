@@ -33,8 +33,9 @@ A main-only project omits `staging` in `wrangler.jsonc` and triggers only on
   bindings inside each environment because Cloudflare does not inherit them.
   The generated config is compared against this source configuration, then
   sanitized to a deployment-only bundle; executable hooks and routes are
-  discarded. The runner reports omitted `triggers` and `upload_source_maps`
-  settings by key. It also reports each plain text or JSON variable on the
+  discarded. The build reports omitted `triggers` and `upload_source_maps`
+  from source and nonempty generated `triggers` once per key.
+  Production also reports each plain text or JSON variable on the
   active production versions that the new configuration omits from `vars`.
   These notices include names only.
 - For native Worker Previews, add a top-level `previews` block and pin Wrangler

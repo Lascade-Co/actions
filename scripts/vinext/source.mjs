@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { assert, validateStaticWorkerSource, behaviorKeys, bindingKeys, dispatchRoute, dispatchTarget, nonemptyValues, previewSettings, sameBehaviorValue, sourceEnvironment, validateDispatch, validateRateLimits, validateWorkerBehavior, warnDroppedSettings } from './config.mjs';
+import { assert, validateStaticWorkerSource, behaviorKeys, bindingKeys, dispatchRoute, dispatchTarget, nonemptyValues, omittedSourceSettings, previewSettings, sameBehaviorValue, sourceEnvironment, validateDispatch, validateRateLimits, validateWorkerBehavior } from './config.mjs';
 import { workflowOnMain } from './shared-preview.mjs';
 
 const noPlainVars = source => source.vars === undefined || (source.vars && typeof source.vars === 'object' && !Array.isArray(source.vars) && Object.keys(source.vars).length === 0);
@@ -84,7 +84,7 @@ export async function fetchSourceFiles(payload, github) {
 export function projectFromSource(payload, { pkg, wrangler, submodule_repos }, values) {
   validateDispatch(payload);
   assert(pkg && typeof pkg === 'object' && wrangler && typeof wrangler === 'object', 'Missing source package or Wrangler configuration');
-  const omitted_settings = warnDroppedSettings(wrangler);
+  const omitted_settings = omittedSourceSettings(wrangler);
   wrangler = { ...wrangler, previews: previewSettings(wrangler.previews) };
   const manager = /^((?:pnpm|npm|yarn))@[0-9]+\.[0-9]+\.[0-9]+(?:\+sha[0-9]+\.[a-f0-9]+)?$/.exec(pkg.packageManager ?? '')?.[1];
   assert(manager, 'Pin packageManager in source package.json');
