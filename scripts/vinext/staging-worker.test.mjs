@@ -118,6 +118,10 @@ test('a production deploy does not wait long for the answer', async () => {
   assert.equal(await provenStagingWorker(site, () => new Promise(() => {}), { limit: 40, log: line => lines.push(line) }), false);
   assert.ok(Date.now() - started < 2000);
   assert.match(lines[0], /no answer in time/);
+  // The request that hangs is given up, not left open.
+  let signal;
+  await provenStagingWorker(site, (_path, options) => new Promise((_, reject) => { signal = options.signal; signal.addEventListener('abort', () => reject(signal.reason)); }), { limit: 20, log() {} });
+  assert.equal(signal.aborted, true);
   // Nothing is asked once the time is up.
   let asked = 0;
   await provenStagingWorker(site, async () => { asked++; throw network; }, { limit: 20, log() {}, pause: () => new Promise(resolve => setTimeout(resolve, 60)) });

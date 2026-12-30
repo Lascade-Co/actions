@@ -173,7 +173,8 @@ refresh instead: the message names the Worker to add to the deploy token.
   Without access to queues the log says that they were not looked at. `previews` may
   not name a Workflow or a Durable Object class of the site's own.
 - **Secrets** are the Infisical `staging` values and the staging access token. One that
-  is no longer sent is deleted from the staging Worker before the next deploy.
+  is no longer sent is deleted from the staging Worker before the next deploy, and a
+  Preview that holds one is made again.
 - **The live Worker** is written only by `main`'s own deploy. The other runs compare its
   active deployment before and after, and fail on a change. `main`'s deploy sets
   `workers_dev` and `preview_urls` to `false`, whatever `wrangler.jsonc` says. The

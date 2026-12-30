@@ -14,7 +14,7 @@ export async function request(url, token, options = {}) {
   const response = await fetch(url, {
     ...options,
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', ...options.headers },
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.any([AbortSignal.timeout(30000), ...(options.signal ? [options.signal] : [])]),
   });
   assert(response.ok, `API request failed (${response.status}) at ${new URL(url).pathname}`);
   const body = await response.json();
@@ -153,7 +153,7 @@ export async function activeOrUndefined(cloudflare, workerPath) {
   }
 }
 
-export async function deployNative(plan, { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId, previewUrl = urls => displayPreviewUrl(urls[0]) }) {
+export async function deployNative(plan, { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId, previewUrl }) {
   // Staging (stg), PR and shared Previews never change the active production deployment.
   const nativePreview = ['staging', 'pr', 'shared'].includes(plan.target);
   const workerPath = `/accounts/${plan.project.account_id}/workers/scripts/${plan.project.worker_name}`;
@@ -194,7 +194,8 @@ export async function deployNative(plan, { configPath, secrets, previewSecrets, 
         if (attempt < 5) await pause(2000);
       }
       assert(preview?.name === plan.project.preview_name && typeof preview.id === 'string' && typeof deployment?.id === 'string', 'Cloudflare returned a different Preview deployment');
-      assert(Array.isArray(preview.urls) && preview.urls.length > 0, 'Cloudflare returned no Preview URL');
+      // With `previewUrl` the caller judges the addresses, none at all included.
+      assert(previewUrl || (Array.isArray(preview.urls) && preview.urls.length > 0), 'Cloudflare returned no Preview URL');
       assert(deployment.annotations?.['workers/tag'] === tag, 'Latest Preview deployment differs from the uploaded source');
       const bindings = deployment.env ?? {};
       assert(bindings && typeof bindings === 'object' && !Array.isArray(bindings), 'Cloudflare returned no Preview bindings');
@@ -210,7 +211,7 @@ export async function deployNative(plan, { configPath, secrets, previewSecrets, 
       }
       if (plan.target !== 'pr') return { state: 'deployed', preview_name: preview.name, preview_id: preview.id, deployment_id: deployment.id };
       // Display only: an unexpected URL shape is dropped, never a failed deploy.
-      return { state: 'deployed', preview_name: preview.name, preview_id: preview.id, deployment_id: deployment.id, preview_url: previewUrl(preview.urls) };
+      return { state: 'deployed', preview_name: preview.name, preview_id: preview.id, deployment_id: deployment.id, preview_url: previewUrl ? previewUrl(preview.urls ?? []) : displayPreviewUrl(preview.urls[0]) };
     }
     assert(plan.target === 'production', 'Unsupported deployment target');
     assert(after?.versions?.length === 1 && after.versions[0].percentage === 100, 'Production version is not receiving 100% traffic');
@@ -379,7 +380,7 @@ export async function deletePreview(plan, options) {
   return removePreview(plan, options);
 }
 
-async function removePreview(plan, { wranglerBin, env = process.env, execute = run, cloudflare, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
+export async function removePreview(plan, { wranglerBin, env = process.env, execute = run, cloudflare, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
   const name = plan.project.preview_name;
   const previewPath = `/accounts/${plan.project.account_id}/workers/workers/${plan.project.worker_name}/previews/${encodeURIComponent(name)}`;
   const exists = async () => {
@@ -423,7 +424,7 @@ const runUrlPattern = /^(?:https:\/\/github\.com\/Lascade-Co\/[A-Za-z0-9_.-]+\/a
 
 // The single PR comment. Every interpolated value is validated first, so the
 // body cannot carry Markdown or HTML from the payload.
-export function previewCommentBody(plan, { result, previewUrl, runUrl, staging = {}, stagingWorker = false }) {
+export function previewCommentBody(plan, { result, previewUrl, runUrl, staging = {}, stagingWorker = false, unseen }) {
   assert(plan?.target === 'pr' && Number.isInteger(plan.pr_number) && plan.pr_number >= 1 && plan.pr_number <= 9999999, 'Invalid PR Preview comment plan');
   assert(/^[a-f0-9]{40}$/.test(plan.sha), 'Invalid commit SHA');
   assert(Object.hasOwn(commentResults, result), 'Invalid comment result');
@@ -437,6 +438,7 @@ export function previewCommentBody(plan, { result, previewUrl, runUrl, staging =
     removed: `The pull request closed, so the \`${name}\` Preview was deleted. Last commit: ${commit}.`,
     absent: `The pull request closed and no Preview \`${name}\` was left to delete. Last commit: ${commit}.`,
   }[result];
+  assert(unseen === undefined || /^[a-z0-9][a-z0-9-]{0,62}$/.test(unseen), 'Invalid Worker name');
   const { state, url, shown } = staging;
   // Only for a run that also went for the shared staging Preview.
   const note = result !== 'deployed' ? undefined : {
@@ -445,7 +447,7 @@ export function previewCommentBody(plan, { result, previewUrl, runUrl, staging =
     off: '**Staging** was not updated: `main` does not switch it on yet.',
     failed: `**Staging** was not updated: that part failed. See the [run log](${runUrl}).`,
   }[state];
-  return `${previewCommentMarker}\n### PR preview \`${name}\`: ${commentResults[result]}\n\n${detail}${note ? `\n\n${note}` : ''}\n\n[Run](${runUrl})\n`;
+  return `${previewCommentMarker}\n### PR preview \`${name}\`: ${commentResults[result]}\n\n${detail}${note ? `\n\n${note}` : ''}${unseen ? `\n\nThe deploy token could not look at \`${unseen}\`. If \`${name}\` is still there, delete it by hand: \`wrangler preview delete --name ${name} --worker-name ${unseen}\`` : ''}\n\n[Run](${runUrl})\n`;
 }
 
 async function findPreviewComment(plan, github, appSlug) {

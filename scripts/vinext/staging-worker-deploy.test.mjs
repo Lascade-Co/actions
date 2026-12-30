@@ -181,7 +181,7 @@ test('a run that is overtaken between its two uploads leaves staging alone', asy
     'a newer push to it': state => { state.pulls = [pull(42, { head: { sha: older, repo: { full_name: repo } } }), pull(7)]; },
   };
   for (const [name, happen] of Object.entries(events)) {
-    const state = world(t, { pulls: [pull(42), pull(7)], on: ({ path, state: now }) => { if (path?.endsWith('/previews/pr-42/deployments/latest')) happen(now); } });
+    const state = world(t, { pulls: [pull(42), pull(7)], on: ({ path, state: now }) => { if (now.calls.length && path?.endsWith('/previews/pr-42/deployments/latest')) happen(now); } });
     const result = await run(state, forPull());
     assert.deepEqual([result.state, result.staging_state], ['deployed', 'superseded'], name);
     assert.deepEqual(state.calls, [`preview pr-42 to ${stage}`], name);
@@ -241,6 +241,26 @@ test('a pull request that is gone takes no secret away, and one that goes meanwh
   const going = world(t, { shown, secrets, on: ({ command, state }) => { if (command?.[0] === 'secret') close(state); } });
   assert.equal((await run(going, forPull())).staging_state, 'superseded');
   assert.deepEqual(going.calls, [`preview pr-42 to ${stage}`, `secret delete OLD_SECRET on ${stage}`]);
+});
+
+test('a Preview that holds a secret no longer sent is made again', async t => {
+  for (const [plan, name] of [[forPull(), 'pr-42'], [dev(), 'stg']]) {
+    const state = world(t);
+    const held = (...names) => Object.fromEntries(names.map(key => [key, { type: 'secret_text' }]));
+    state.workers[stage].previews[name] = { id: 'x', annotations: {}, env: held('APP_SECRET', 'GONE_SECRET') };
+    assert.equal((await run(state, plan)).state, 'deployed');
+    assert.deepEqual(state.calls.slice(0, 2), [`preview delete ${name} on ${stage}`, `preview ${name} to ${stage}`]);
+    // The staging token is not one of them, and a pull request that is gone deletes nothing.
+    const kept = world(t);
+    kept.workers[stage].previews[name] = { id: 'x', annotations: {}, env: held('APP_SECRET', ...Object.keys(token)) };
+    await run(kept, plan);
+    assert.equal(kept.calls[0], `preview ${name} to ${stage}`);
+  }
+  // It closes after the run's first look.
+  const gone = world(t, { on: ({ path, state }) => { if (path?.endsWith('/previews/pr-42/deployments/latest')) state.pulls = [pull(42, { state: 'closed' })]; } });
+  gone.workers[stage].previews['pr-42'] = { id: 'x', annotations: {}, env: { GONE_SECRET: { type: 'secret_text' } } };
+  await run(gone, forPull());
+  assert.deepEqual(gone.calls, []);
 });
 
 test('without an Infisical project there is nothing secret to send', async t => {
@@ -318,7 +338,7 @@ test('a change of the live Worker fails the run', async t => {
 });
 
 test('only an address below staging counts', async t => {
-  for (const urls of [['https://pr-42-example-web.example.workers.dev'], ['https://pr-42.www.example.com'], ['https://pr-4.staging.example.com'], ['https://pr-42.staging.example.com/x) [y](https://z']]) {
+  for (const urls of [[], ['https://pr-42-example-web.example.workers.dev'], ['https://pr-42.www.example.com'], ['https://pr-4.staging.example.com'], ['https://pr-42.staging.example.com/x) [y](https://z']]) {
     const state = world(t, { urls });
     assert.match((await run(state, forPull())).error, /pr-42\.staging\.<domain>/, urls[0]);
     assert.deepEqual(state.calls, [`preview pr-42 to ${stage}`]);

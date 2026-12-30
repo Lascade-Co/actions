@@ -243,6 +243,8 @@ even when the Worker is then skipped.
 `staging: true` shows pull requests on one Worker Preview named `staging`, at
 `staging.<production address>`. It shows one pull request at a time.
 
+A service with a [staging Worker](#the-staging-worker) uses that instead.
+
 ```yaml
 on:
   push:
@@ -298,6 +300,50 @@ create a Preview with such a binding is not run yet.
 values: it can list any value of the project `main` names in `secrets.required`,
 and use every staging binding `main` grants. Everyone who can open one from a
 branch of the repo already holds the dispatch secret.
+
+## The staging Worker
+
+A service can have a second Worker, `<worker>-staging`, on its own custom domain
+`staging.<domain>`, where `<domain>` is the service's address without `www.`. It is
+made outside this repository, with a placeholder on it, as for
+[sites](vinext-deployment.md#the-staging-worker). With `staging: true`, in the root or
+in a `folder`, pull requests then go there:
+
+| Address | Shows |
+| --- | --- |
+| `pr-<N>.staging.<domain>` | pull request `N`, a Preview of the staging Worker |
+| `staging.<domain>` | the newest pull request: the staging Worker's own deploy |
+
+The commit gets two statuses: `service-deploy/preview` links the first address,
+`service-deploy/staging` the second, or says which pull request is shown there.
+
+- **What still holds:** who may be shown, what `main` must grant, the secrets from
+  `secrets.required`, main's Wrangler, and that nothing of production's is reached.
+- **What a pull request may use** is `previews` alone, at both levels of the config; a
+  VPC service keeps its id. `limits`, `placement` and `observability` count only if they
+  are in `previews`. `previews` may not name a Workflow, whose name the account shares,
+  or a Durable Object class of the service's own or on the live Worker. While the
+  address is still on the live Worker, the rules there hold instead.
+- **Closing.** Its own Preview is deleted. If staging shows it, the most recently
+  updated open pull request takes its place, or the placeholder comes back and the
+  staging secrets are deleted. Closing another one changes nothing, also while a draft
+  is shown.
+- **The live Worker** is only read. A change of its version, secrets or schedules during
+  the run fails it.
+- **Without one.** The [shared staging Preview](#shared-staging-preview) is used as
+  before, and the log says so, when Cloudflare answers 400, 401, 403 or 404, when the
+  Worker of that name is another repo's, or while `staging.<domain>` is not on it yet.
+  Another answer stops the run.
+- **Whether the address is there** is asked until the staging Worker has shown a pull
+  request once: a Preview `pr-<N>` with only the placeholder is made, and its address
+  read. From then on no pull request goes to the live Worker again.
+- **When something fails on a close,** both Workers are tried before the error is
+  reported. Running the job again finishes what is left.
+
+**Switching over.** The Preview `staging` on the live Worker keeps serving until its
+address moves to the staging Worker. It is deleted when the pull request it shows
+closes. If it is still there later:
+`wrangler preview delete --name staging --worker-name <worker>`.
 
 ## What the config may hold
 

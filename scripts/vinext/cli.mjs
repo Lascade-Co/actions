@@ -38,7 +38,7 @@ const env = process.env;
 const withChoice = payload => dispatchTarget(payload) === 'shared' ? applyStagingChoice(payload, env.STAGING_CHOICE) : payload;
 // GitHub REST calls with the job's scoped app token; `options` carries method and body.
 const github = (path, options) => request(`https://api.github.com${path}`, env.GH_TOKEN, options);
-const cloudflare = async path => (await request(`https://api.cloudflare.com/client/v4${path}`, env.CLOUDFLARE_API_TOKEN)).result;
+const cloudflare = async (path, options) => (await request(`https://api.cloudflare.com/client/v4${path}`, env.CLOUDFLARE_API_TOKEN, options)).result;
 
 // Whether to say on main that staging failed: only for a site that has it, as far as
 // main tells.
@@ -51,7 +51,13 @@ async function hasStaging(repo) {
 // main moves, whether or not it has a staging Worker.
 async function noPlaceForStaging(repo) {
   const site = await siteOnMain(repo, github);
-  if (!site || !await hasStagingWorker(site, cloudflare)) return await stagingOnMain(repo, github) ? undefined : 'this site has no staging Worker';
+  if (!site || !await hasStagingWorker(site, cloudflare)) {
+    if (await stagingOnMain(repo, github)) return undefined;
+    // With the live Worker's own addresses off on main, it probably has staging.
+    return site?.addresses_off
+      ? `the deploy token could not look at ${stagingWorkerName(site.worker)}, or there is no such Worker. If the site has staging, it may still show a closed pull request or an older main: add ${stagingWorkerName(site.worker)} to the deploy token, then run the workflow by hand on main`
+      : 'this site has no staging Worker';
+  }
   if (!site.previews) return 'wrangler.jsonc on main has no previews block, which says what staging may use';
   if (site.previews.d1_databases?.some(database => database.migrations_dir !== undefined)) return 'previews has D1 migrations, which are not run for staging';
   return undefined;
@@ -121,10 +127,15 @@ try {
       logTarget(plan);
       assert(env.CLOUDFLARE_API_TOKEN && env.GH_TOKEN, 'Missing deployment credentials');
       const site = { account_id: plan.project.account_id, worker: plan.project.worker_name };
-      const remove = await hasStagingWorker(site, cloudflare) ? deletePreviews : deletePreview;
-      const result = await remove(plan, { wranglerBin: env.WRANGLER_BIN, cloudflare });
+      const there = await hasStagingWorker(site, cloudflare);
+      // With the live Worker's own addresses off on main, a refusal may hide a leftover.
+      // It is only a hint: without it the Preview is deleted all the same.
+      const off = !there && await siteOnMain(plan.repo, github).then(main => main?.addresses_off, () => false);
+      const unseen = off ? stagingWorkerName(site.worker) : undefined;
+      const result = await (there ? deletePreviews : deletePreview)(plan, { wranglerBin: env.WRANGLER_BIN, cloudflare });
       output('state', result.state);
-      const body = previewCommentBody(plan, { result: result.state === 'deleted' ? 'removed' : 'absent', runUrl: env.RUN_URL });
+      const body = previewCommentBody(plan, { result: result.state === 'deleted' ? 'removed' : 'absent', runUrl: env.RUN_URL, unseen });
+      if (unseen) console.log(`The deploy token could not look at ${unseen}. If ${plan.project.preview_name} is still there, delete it by hand: wrangler preview delete --name ${plan.project.preview_name} --worker-name ${unseen}`);
       // Update the existing comment only; a PR that never had a Preview gets none.
       await upsertPreviewComment(plan, body, github, { appSlug: env.APP_SLUG, create: false });
       if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Vinext Preview ${result.state}\n\n${plan.repo} · pr #${plan.pr_number}\n`);
