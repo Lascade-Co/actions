@@ -8,6 +8,7 @@ The caller-repo key path (the `actions/seal` composite) is served by a local
 http.server standing in for the GitHub contents API; the shim rewrites the API host.
 """
 import gzip
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -54,6 +55,7 @@ set -eu
 out= url= prev=
 for a in "$@"; do
   [ "$prev" = -o ] && out=$a
+  [ "$prev" = --max-time ] && timeout=$a
   case "$a" in https://*) url=$a ;; esac
   prev=$a
 done
@@ -62,12 +64,20 @@ if [ -z "$url" ] || [ -z "$out" ]; then echo "test curl shim: unexpected call" >
 [ -z "${{SHIM_ARGV_LOG:-}}" ] || {{ printf '%s\n' "$*"; env; }} >>"$SHIM_ARGV_LOG"
 case "$url" in
   https://github.com/FiloSottile/age/releases/download/*)
+    if [ -n "${{SHIM_AGE_RESULTS:-}}" ]; then
+      echo "$timeout" >>"$RUNNER_TEMP/timeouts"
+      read -ra results <<< "$SHIM_AGE_RESULTS"
+      result=${{results[$(wc -l <"$SHIM_LOG") - 1]}}
+      echo "${{result%:*}}"
+      cp "$SHIM_ARCHIVE" "$out"
+      exit "${{result#*:}}"
+    fi
     c="{cache}/${{url##*/}}"
-    if [ -s "$c" ]; then cp "$c" "$out"; else "{REAL_CURL}" "$@"; cp "$out" "$c"; fi ;;
+    if [ -s "$c" ]; then cp "$c" "$out"; echo 200; else "{REAL_CURL}" "$@"; cp "$out" "$c"; fi ;;
   https://raw.githubusercontent.com/Lascade-Co/actions/*/scripts/seal/*)
     f="${{SHIM_SERVE_DIR:-/nonexistent}}/${{url##*/}}"
     [ -e "$f" ] || exit 22
-    cp "$f" "$out" ;;
+    cp "$f" "$out"; echo 200 ;;
   https://api.github.com/*)
     [ -n "${{SHIM_API_BASE:-}}" ] || exit 22
     args=()
@@ -112,7 +122,7 @@ def base_env(root, shim_dir, pubkey_file):
 
 def run_install(env, **extra):
     return subprocess.run(['bash', str(INSTALL)], env={**env, **extra}, capture_output=True,
-                          text=True, stdin=subprocess.DEVNULL, start_new_session=True, timeout=120)
+                          text=True, stdin=subprocess.DEVNULL, start_new_session=True, timeout=210)
 
 
 @pytest.fixture(scope='session')
@@ -180,6 +190,47 @@ def runner(tmp_path, shim_dir, keypair):
 
 
 # --- install.sh -------------------------------------------------------------
+
+@pytest.mark.parametrize('results, attempts, success', [
+    (['502:22'] * 4 + ['200:0'], 5, True),
+    (['599:22', '000:28', '000:7', '200:56', '200:0'], 5, True),
+    (['200:92', '200:0'], 2, True),  # HTTP/2 stream reset
+    (['503:22'] * 7, 7, False),
+    (['404:22'], 1, False),
+    (['408:22'], 1, False),
+    (['429:22'], 1, False),
+    (['000:60'], 1, False),  # certificate verification
+    (['200:23'], 1, False),  # local write error
+])
+def test_age_download_retries(tmp_path, shim_dir, results, attempts, success):
+    """Replay HTTP status:curl exit pairs offline, including a body on failed transfers."""
+    pub = tmp_path / 'key.pub'
+    pub.write_text(BOOTSTRAP_RECIPIENT)
+    env = base_env(tmp_path, shim_dir, pub)
+    archive = tmp_path / 'age.tar.gz'
+    stub = tmp_path / 'stub'
+    stub.write_text('#!/bin/sh\ncat >/dev/null\n')
+    with tarfile.open(archive, 'w:gz') as tar:
+        for tool in ('age', 'age-keygen'):
+            tar.add(stub, arcname=f'age/{tool}')
+    waits = tmp_path / 'waits'
+    waits.touch()
+    (tmp_path / 'sleep').write_text('#!/bin/sh\necho "$1" >>"$SHIM_WAITS"\n')
+    (tmp_path / 'sleep').chmod(0o755)
+    r = run_install(env, PATH=f'{tmp_path}:{env["PATH"]}', SHIM_AGE_RESULTS=' '.join(results),
+                    SHIM_LOG=str(tmp_path / 'urls.log'), SHIM_WAITS=str(waits), SHIM_ARCHIVE=str(archive),
+                    SEAL_AGE_SHA256_OVERRIDE=hashlib.sha256(archive.read_bytes()).hexdigest())
+    assert len(logged_urls(tmp_path)) == attempts
+    # A stalled first transfer must leave time for another attempt.
+    timeouts = (Path(env['RUNNER_TEMP']) / 'timeouts').read_text().split()
+    assert 0 < int(timeouts[0]) < 180
+    assert list(map(int, waits.read_text().split())) == [2, 4, 8, 16, 32, 64][:attempts - 1]
+    if success:
+        assert r.returncode == 0, r.stderr
+    else:
+        assert r.returncode != 0 and 'download failed' in r.stderr
+        assert_not_installed(tmp_path, env)
+
 
 def test_install_exports_artifact_name(runner):
     lines = (runner.root / 'github_env').read_text().splitlines()
@@ -355,7 +406,7 @@ def run_install_in(cwd, env, **extra):
     """install.sh from a directory with no checkout in it."""
     cwd.mkdir(exist_ok=True)
     return subprocess.run(['bash', str(INSTALL)], env={**env, **extra}, cwd=cwd, capture_output=True,
-                          text=True, stdin=subprocess.DEVNULL, start_new_session=True, timeout=120)
+                          text=True, stdin=subprocess.DEVNULL, start_new_session=True, timeout=210)
 
 
 def assert_not_installed(tmp_path, env):
@@ -662,7 +713,7 @@ def test_seal_action_step_installs(tmp_path, shim_dir, keypair, key_api):
     cwd.mkdir()
     r = subprocess.run(['bash', '--noprofile', '--norc', '-eo', 'pipefail', script], env=env, cwd=cwd,
                        capture_output=True, text=True, stdin=subprocess.DEVNULL, start_new_session=True,
-                       timeout=120)
+                       timeout=210)
     assert r.returncode == 0, r.stderr
     assert [q['path'] for q in key_api['requests']] == [KEY_PATH]
     assert not [u for u in logged_urls(tmp_path) if 'raw.githubusercontent.com' in u]

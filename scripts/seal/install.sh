@@ -47,16 +47,32 @@ unset SEAL_TOKEN
 # A second install would restart the step numbering and overwrite sealed segments.
 [ ! -e "$seal/artifact-name" ] || die "already installed in this job; run the 'Seal job output' step once"
 
-# fetch <url> <dest>: bounded retries; promote only a successful, nonempty download.
+# fetch <url> <dest>: curl's built-in retries include HTTP 408 and 429.
+# Back off for 126s in total, with a 180s budget including transfer time.
 fetch() {
-  rm -f "$2.tmp"
-  if curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 120 \
-      -o "$2.tmp" "$1" && [ -s "$2.tmp" ]; then
-    mv "$2.tmp" "$2"
-  else
+  local deadline=$((SECONDS + 180)) wait remaining rc code
+  for wait in 2 4 8 16 32 64 0; do
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || break
+    (( remaining <= 30 )) || remaining=30
     rm -f "$2.tmp"
-    die "download failed: $1"
-  fi
+    rc=0
+    code=$(curl -q -fsSL --connect-timeout 10 --max-time "$remaining" \
+        -w '%{http_code}' -o "$2.tmp" "$1") || rc=$?
+    case "$code:$rc" in
+      2??:0)
+        [ -s "$2.tmp" ] || break
+        mv "$2.tmp" "$2"
+        return ;;
+      4??:*) break ;;
+      5??:*|*:5|*:6|*:7|*:18|*:28|*:52|*:55|*:56|*:92) ;; # server, connection or timeout
+      *) break ;;
+    esac
+    (( wait && SECONDS + wait < deadline )) || break
+    sleep "$wait"
+  done
+  rm -f "$2.tmp"
+  die "download failed: $1 (HTTP $code, curl $rc)"
 }
 
 # fetch_key <dest>: the caller repo's committed public key at SEAL_KEY_REF. No -f, so

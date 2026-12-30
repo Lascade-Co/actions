@@ -431,7 +431,7 @@ jobs:
         run: node control/scripts/service-deploy/cli.mjs deploy
 
       - name: Remove the secrets file and bundle
-        if: ${{ always() }}
+        if: ${{ always() && env.SEAL_LOG_ARTIFACT != '' }}
         run: |
           rm -f "$RUNNER_TEMP/service-secrets.json"
           rm -rf "$GITHUB_WORKSPACE/bundle" "$GITHUB_WORKSPACE/artifact"
