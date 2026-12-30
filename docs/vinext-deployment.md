@@ -143,11 +143,21 @@ deploy token can reach it: no input, and no change in the site.
 | `staging.<domain>` | the newest pull request into `main`, or `main` when none is open: the staging Worker's own deploy |
 | `stg.staging.<domain>` | `dev`, if the site still has it |
 
-Each run asks Cloudflare for the staging Worker. If the answer is 403 or 404, the site
-is not switched: the run takes the path described under
-[Shared staging Preview](#shared-staging-preview), and its log says so. Any other error
-stops the run.
+Each run asks Cloudflare for the staging Worker; a 429, a 5xx or a lost connection is
+asked again twice.
 
+| Answer | Pull request, `dev`, refresh | Production deploy of `main` |
+| --- | --- | --- |
+| A Worker that serves a version | uses it | also checks that it is this site's, then turns the live Worker's own addresses off |
+| 400, 401, 403 or 404 | not switched: the path under [Shared staging Preview](#shared-staging-preview) | deploys as `wrangler.jsonc` says |
+| Anything else | stops | deploys as `wrangler.jsonc` says, after at most 12 seconds |
+
+The log says which path was taken. If `wrangler.jsonc` on `main` has `workers_dev` and
+`preview_urls` both `false`, a refusal stops a pull request, `dev` or an opted-in
+refresh instead: the message names the Worker to add to the deploy token.
+
+- **A failed refresh** is reported on `main` as `vinext/shared-staging`, unless it could
+  not even learn whether the site has staging: then only its own run is red.
 - **Which pull request is shown** follows the table there, and the newest run wins. It
   is read from the staging Worker's active version. A pull request gets this only if
   its caller has `pr_previews: true`. `staging: true` is accepted and does nothing.
@@ -159,13 +169,15 @@ stops the run.
   logs, put `observability` in `previews`. A binding to the site's own Worker becomes
   one to the staging Worker.
 - **What never runs there:** schedules, queue consumers, routes and tail consumers are
-  left out, and a staging Worker that has a schedule is refused. `previews` may not
-  name a Workflow or a Durable Object class of the site's own.
+  left out, and a staging Worker that has a schedule or consumes a queue is refused.
+  Without access to queues the log says that they were not looked at. `previews` may
+  not name a Workflow or a Durable Object class of the site's own.
 - **Secrets** are the Infisical `staging` values and the staging access token. One that
   is no longer sent is deleted from the staging Worker before the next deploy.
 - **The live Worker** is written only by `main`'s own deploy. The other runs compare its
   active deployment before and after, and fail on a change. `main`'s deploy sets
-  `workers_dev` and `preview_urls` to `false`, whatever `wrangler.jsonc` says.
+  `workers_dev` and `preview_urls` to `false`, whatever `wrangler.jsonc` says. The
+  `dev` alias of a site without a `previews` block has no address from then on.
 - **A Worker of that name that is not this site's** is refused: its versions name
   another repo, or name none and have bindings.
 
