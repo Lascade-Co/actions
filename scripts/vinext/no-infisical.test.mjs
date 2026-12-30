@@ -351,6 +351,7 @@ for (const native of [false, true]) test(`keep named Worker secrets without send
     return deploy(plan, {
       bundleRoot, envFile, wranglerBin: 'mock', env: { KEY: 'fixture' }, github: async () => payload,
       cloudflare: async path => {
+        if (!before && path.endsWith('/deployments')) return { deployments: [] };
         const id = tag ? 'new' : 'old';
         if (path.endsWith('/deployments')) return { deployments: [{ versions: [{ version_id: id, percentage: 100 }] }] };
         if (path.includes('/versions?')) return { items: path.endsWith('page=1') ? [{ id, metadata: { created_on: '2026-01-01' }, annotations: { 'workers/tag': tag } }] : [] };
@@ -365,6 +366,7 @@ for (const native of [false, true]) test(`keep named Worker secrets without send
       },
     });
   }
+  if (native) await assert.rejects(publish(undefined), /missing.*KEY/i);
   await assert.rejects(publish([]), /missing.*KEY/i);
   await assert.rejects(publish([...held, { name: 'OTHER', type: 'secret_text' }]), /Unexpected remote secrets/);
   await assert.rejects(publish(held, []), /missing a required runtime secret/);
