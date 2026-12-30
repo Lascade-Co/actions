@@ -441,7 +441,7 @@ export async function deploy(plan, wrangler, { bundleRoot, secretsFile, wrangler
       state = await currentState(plan, deployment, cloudflare);
     } catch (error) {
       if (!/^API request failed \((?:403|404)\)/.test(error.message)) throw error;
-      throw new Error(`Worker ${deployment.worker} does not exist or the deploy token cannot reach it: an admin creates it first and adds it to the token. ${error.message}`);
+      throw new Error(`Worker ${deployment.worker} does not exist: an admin creates it first. If it does exist, the deploy token lost its role Workers Admin. ${error.message}`);
     }
     secretsBefore.push(checkWorker(plan, wrangler, deployment, state, env.SERVICE_ADOPT));
     if (hasWorkflows(settingsFor(wrangler, deployment.env))) await checkRegistered(plan, wrangler, deployment, state, cloudflare, github);

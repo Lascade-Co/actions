@@ -55,7 +55,7 @@ async function noPlaceForStaging(repo) {
     if (await stagingOnMain(repo, github)) return undefined;
     // With the live Worker's own addresses off on main, it probably has staging.
     return site?.addresses_off
-      ? `the deploy token could not look at ${stagingWorkerName(site.worker)}, or there is no such Worker. If the site has staging, it may still show a closed pull request or an older main: add ${stagingWorkerName(site.worker)} to the deploy token, then run the workflow by hand on main`
+      ? `there is no Worker ${stagingWorkerName(site.worker)}, or the deploy token could not look at it. Usually its infra file has no hostname or infra has not applied it yet; otherwise the deploy token lost its role Workers Admin. If the site has staging, it may still show a closed pull request or an older main: fix that, then run the workflow by hand on main`
       : 'this site has no staging Worker';
   }
   if (!site.previews) return 'wrangler.jsonc on main has no previews block, which says what staging may use';
@@ -173,7 +173,7 @@ try {
         if (!stagingWorker) {
           // With its addresses off on main, the live Worker is no place for a Preview.
           const off = plan.project.preview_mode === 'native' && (await siteOnMain(plan.repo, github))?.addresses_off;
-          assert(!off, `The deploy token cannot reach ${stagingWorkerName(site.worker)}, or there is no such Worker, and wrangler.jsonc on main has the live Worker's own addresses off. Add ${stagingWorkerName(site.worker)} to the deploy token, then run this again`);
+          assert(!off, `There is no Worker ${stagingWorkerName(site.worker)}, or the deploy token cannot reach it, and wrangler.jsonc on main has the live Worker's own addresses off. Usually its infra file has no hostname or infra has not applied it yet; otherwise the deploy token lost its role Workers Admin. Fix that, then run this again`);
           console.log('This site has no staging Worker, or the deploy token cannot reach it: it keeps the addresses it has.');
         }
       }

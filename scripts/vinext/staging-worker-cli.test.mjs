@@ -153,7 +153,7 @@ test('CLI does not put a pull request back on a live Worker whose addresses are 
     const result = await deployPull(t, { main, stageStatus });
     assert.equal(result.code, 1);
     assert.deepEqual(result.uploads, []);
-    assert.match(result.lines, /deploy token .* example-web-staging/);
+    assert.match(result.lines, /no Worker example-web-staging.*infra file has no hostname or infra has not applied it.*Workers Admin/);
   }
   for (const main of [{ ...wrangler, workers_dev: false, preview_urls: true }, { ...wrangler, workers_dev: true, preview_urls: false }]) assert.deepEqual((await deployPull(t, { main, stageStatus: 403 })).uploads, [`preview ${live}`]);
   // main itself goes on.
@@ -180,7 +180,7 @@ test('CLI builds for staging only when there is a place for it', async t => {
   // With the live addresses off on main, a refusal may hide a staging Worker.
   const off = await choose({ stageStatus: 403, main: { ...wrangler, workers_dev: false, preview_urls: false } });
   assert.equal(off.output, 'skip=true\n');
-  assert.match(off.lines, /could not look at example-web-staging.* may still show a closed pull request.*run the workflow by hand on main/s);
+  assert.match(off.lines, /no Worker example-web-staging.*infra file has no hostname.*Workers Admin.* may still show a closed pull request.*run the workflow by hand on main/s);
   assert.doesNotMatch((await choose({ stageStatus: 403 })).lines, /could not look/);
   // No clear answer: the run fails, and says so on main only for a site that has staging.
   for (const [options, quiet] of [[{}, true], [{ workflow: on }, false], [{ main: { ...wrangler, workers_dev: false, preview_urls: false } }, false]]) {

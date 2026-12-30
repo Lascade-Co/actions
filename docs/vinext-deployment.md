@@ -162,7 +162,8 @@ asked again twice.
 
 The log says which path was taken. If `wrangler.jsonc` on `main` has `workers_dev` and
 `preview_urls` both `false`, a refusal stops a pull request, `dev` or an opted-in
-refresh instead: the message names the Worker to add to the deploy token.
+refresh instead. Usually the Worker does not exist: its `infra` file has no `hostname`, or
+`infra` has not applied it yet. Otherwise the deploy token lost its role Workers Admin.
 
 - **A failed refresh** is reported on `main` as `vinext/shared-staging`, unless it could
   not even learn whether the site has staging: then only its own run is red.
