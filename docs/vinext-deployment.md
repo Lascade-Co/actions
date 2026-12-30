@@ -422,7 +422,7 @@ checks the uploaded version again. Wrangler receives the names in top-level
 Production names stay out of Preview and staging configurations. Without a slug,
 a nonempty `env.staging.secrets.required` stops staging preparation and lists the
 missing names. Supply separate staging values through Infisical when needed.
-The legacy `dev` alias still refuses to inherit production secrets.
+When production keeps secrets on the Worker, `dev` needs a `previews` block.
 
 With a nonempty slug, Infisical alone determines the application secret names
 and values for the selected environment.

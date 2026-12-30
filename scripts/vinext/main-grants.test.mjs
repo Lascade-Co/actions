@@ -119,6 +119,12 @@ test('closing a pull request deletes only on the Worker and account that main na
   for (const main of [config({}), null]) assert.equal((await resolveCleanup(payload, closing(main))).plan.project.worker_name, 'example-web');
 });
 
+test('dev uses a previews block for Worker secrets declared on main', async () => {
+  const main = { ...config(), env: { production: { secrets: { required: ['KEY'] } } } };
+  await assert.rejects(assertGrantedByMain(alias({}), github({ main })), /dev needs a previews block/);
+  await assertGrantedByMain({ ...alias({}), infisical_project_slug: 'example' }, github({ main }));
+});
+
 test('without a previews block, dev is held to env.staging on main', async () => {
   const main = { ...config(), env: { staging: { r2_buckets: [bucket] } } };
   await assertGrantedByMain(alias({ r2_buckets: [bucket] }), github({ main }));
