@@ -10,7 +10,7 @@ import { assertProjectSlugOnMain } from '../vinext/source.mjs';
 import { build } from './build.mjs';
 import { minimumWranglerVersion, plan, unchangedDescription, usableWranglerVersion, validatePayload } from './contract.mjs';
 import { deploy } from './deploy.mjs';
-import { closeStaging, deployStaging, isShowable, nextPull, pullOf } from './staging.mjs';
+import { closeAnywhere, isShowable, nextPull, pullOf, stageAnywhere } from './staging.mjs';
 import { parseJsonc } from './jsonc.mjs';
 
 const readFile = async (repo, sha, name, github) => {
@@ -129,26 +129,37 @@ export async function main(command, env = process.env) {
       // Main says which Worker a pull request may be shown on.
       const base = await readFile(source.repo, await mainHead(), configPath(source.folder), github);
       const next = closed && env.BUILD_RESULT === 'success' ? chosen() : undefined;
-      if (closed && !next) {
+      const staging = { ...options, base, runId: Number(env.RUN_ID) };
+      const closing = () => {
         assert(typeof base.name === 'string' && /^[a-z0-9][a-z0-9-]{0,62}$/.test(base.name), 'main\'s wrangler.jsonc names no Worker');
-        outcome = await closeStaging({ repo: source.repo, number: pull, account_id: env.CLOUDFLARE_ACCOUNT_ID, worker: base.name }, options);
+        return { repo: source.repo, number: pull, sha: source.sha, account_id: env.CLOUDFLARE_ACCOUNT_ID, worker: base.name };
+      };
+      if (closed && !next) {
+        outcome = await closeAnywhere(closing(), staging);
       } else {
         const effective = asPull(next);
         const files = await fetchSource(validatePayload(effective), github);
         const result = plan(effective, files);
         describe(result);
-        outcome = await deployStaging(result, files.wrangler, { ...options, base, replaces: closed ? pull : undefined, runId: Number(env.RUN_ID) });
+        outcome = closed
+          ? await closeAnywhere(closing(), staging, { plan: result, wrangler: files.wrangler })
+          : await stageAnywhere(result, files.wrangler, staging);
       }
     }
-    const { state, since = '', url = '', shown = '' } = outcome;
+    const { state, since = '', url = '', shown = '', preview = '' } = outcome;
     output('state', state);
     output('since', since);
     output('url', url);
     output('shown', shown);
+    output('preview', preview);
+    if (preview) console.log(`#${pull} is at ${preview}`);
     console.log({
       superseded: 'A newer commit or pull request stands; nothing was uploaded.', unchanged: `Unchanged since ${since}; nothing was uploaded.`,
       kept: 'Staging shows something else; it was left alone.', absent: 'There is no staging Preview.', deleted: 'The staging Preview was deleted.',
+      previewed: `Staging was left alone${shown ? `: it shows #${shown}` : ''}.`, cleared: 'Nothing is on staging now.', failed: 'Staging was not updated.',
     }[state] ?? (pull === undefined ? 'Every Worker is live.' : `Staging shows #${shown}: ${url}`));
+    // Its own address is up and told above.
+    assert(state !== 'failed', 'The pull request has its own address, but staging was not updated');
   } else if (command === 'status') {
     assert(['pending', 'success', 'failure'].includes(env.STATUS_STATE), 'Invalid commit status');
     const staging = pull !== undefined;
@@ -156,11 +167,14 @@ export async function main(command, env = process.env) {
       superseded: staging && env.DEPLOY_SHOWN ? `Superseded: staging shows #${env.DEPLOY_SHOWN}` : 'Superseded by a newer commit',
       unchanged: unchangedDescription(env.DEPLOY_SINCE ?? ''),
       deployed: staging ? 'This pull request is on staging' : undefined,
+      previewed: `Only at its own address${env.DEPLOY_SHOWN ? `: staging shows #${env.DEPLOY_SHOWN}` : ''}`,
     }[env.DEPLOY_STATE] ?? (staging ? `Staging deploy: ${env.STATUS_STATE}` : `Service deploy: ${env.STATUS_STATE}`);
-    const context = `service-deploy/${staging ? 'staging' : 'production'}${source.folder ? `/${source.folder}` : ''}`;
+    const contextOf = kind => `service-deploy/${kind}${source.folder ? `/${source.folder}` : ''}`;
     // After a close, the status belongs to the pull request now shown.
     const commit = closed && env.NEXT_PR ? chosen().sha : source.sha;
-    await github(`/repos/${source.repo}/statuses/${commit}`, { method: 'POST', body: JSON.stringify({ state: env.STATUS_STATE, context, target_url: env.STAGING_URL || env.STATUS_URL, description }) });
+    const report = body => github(`/repos/${source.repo}/statuses/${commit}`, { method: 'POST', body: JSON.stringify(body) });
+    await report({ state: env.STATUS_STATE, context: contextOf(staging ? 'staging' : 'production'), target_url: env.STAGING_URL || env.STATUS_URL, description });
+    if (staging && env.PREVIEW_URL) await report({ state: 'success', context: contextOf('preview'), target_url: env.PREVIEW_URL, description: 'This pull request has its own address' });
   } else {
     throw new Error('Expected preflight, plan, version, build, secrets, deploy or status');
   }

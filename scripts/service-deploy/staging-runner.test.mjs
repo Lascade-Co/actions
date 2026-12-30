@@ -18,7 +18,7 @@ const pull = (number, commit) => ({
   head: { sha: commit, repo: { full_name: repo } }, base: { ref: 'main', repo: { full_name: repo } },
 });
 
-function api(t, { pulls = [], preview, secrets = [], shownPull = pull(13, sha), workflows = {}, mainPin = '4.176.0', prPin = '4.176.0' } = {}) {
+function api(t, { pulls = [], preview, secrets = [], shownPull = pull(13, sha), workflows = {}, mainPin = '4.176.0', prPin = '4.176.0', prConfig = stagingConfig() } = {}) {
   const calls = [];
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
@@ -35,7 +35,7 @@ function api(t, { pulls = [], preview, secrets = [], shownPull = pull(13, sha), 
       own.devDependencies.wrangler = search === `?ref=${head}` ? mainPin : prPin;
       return file(JSON.stringify(own));
     }
-    if (pathname.endsWith('/contents/wrangler.jsonc')) return file(JSON.stringify(stagingConfig()));
+    if (pathname.endsWith('/contents/wrangler.jsonc')) return file(JSON.stringify(search === `?ref=${head}` ? stagingConfig() : prConfig));
     if (pathname.endsWith('/commits/heads/main')) return reply({ sha: head });
     if (pathname.endsWith('/contents/.github/workflows')) return reply(Object.keys(workflows).map(name => ({ type: 'file', name })));
     const workflow = /\/contents\/\.github\/workflows\/(.+)$/.exec(pathname)?.[1];
@@ -43,6 +43,8 @@ function api(t, { pulls = [], preview, secrets = [], shownPull = pull(13, sha), 
     if (pathname.endsWith('/pulls')) return reply(pulls);
     if (/\/pulls\/\d+$/.test(pathname)) return reply(shownPull);
     if (pathname.includes('/statuses/')) return reply({});
+    // No staging Worker here; staging-worker.test.mjs has one.
+    if (pathname.endsWith('/workers/scripts/example-plugin-staging/deployments')) return missing;
     if (pathname.endsWith('/universal-auth/login')) return reply({ accessToken: 'x' });
     if (pathname.endsWith('/secrets/raw')) return reply({ secrets });
     if (pathname.endsWith('/previews/staging/deployments/latest')) return shown ? reply({ result: shown }) : missing;
@@ -192,6 +194,18 @@ test('closing with nothing to show next deletes the Preview that shows it', asyn
   assert.ok(calls.filter(call => call.path.includes('/contents/')).every(call => call.search === `?ref=${head}`));
 });
 
+test('main alone says whose staging a close may change, also when another pull request follows', async t => {
+  const box = scratch(t);
+  box.write('wrangler.js', '');
+  const calls = api(t, { shownPull: { state: 'closed' }, prConfig: { ...stagingConfig(), name: 'example-elsewhere', account_id: '1'.repeat(32) } });
+  await assert.rejects(main('deploy', env(box, request({ pr_action: 'closed' }), {
+    CLOUDFLARE_API_TOKEN: 't', CLOUDFLARE_ACCOUNT_ID: account, WRANGLER_BIN: box.path('wrangler.js'), RUN_ID: '7', BUILD_RESULT: 'success', NEXT_PR: JSON.stringify({ number: 14, sha: next }), PATH: process.env.PATH,
+  })));
+  const asked = calls.filter(call => call.path.includes('/workers/'));
+  assert.ok(asked.length > 0);
+  assert.ok(asked.every(call => call.path.includes(`/accounts/${account}/`) && !call.path.includes('example-elsewhere')), asked.map(call => call.path).join());
+});
+
 test('a staging status says which pull request is shown, at its address', async t => {
   const cases = [
     [{ STATUS_STATE: 'success', DEPLOY_STATE: 'deployed', STAGING_URL: 'https://staging.plugin.example.com' }, 'This pull request is on staging', 'https://staging.plugin.example.com'],
@@ -204,6 +218,28 @@ test('a staging status says which pull request is shown, at its address', async 
     assert.equal(calls[0].path, `/repos/${repo}/statuses/${sha}`);
     assert.deepEqual(JSON.parse(calls[0].options.body), { state: extra.STATUS_STATE, context: 'service-deploy/staging', target_url, description });
   }
+});
+
+test('with a staging Worker, the status tells the pull request\'s own address too', async t => {
+  const urls = { STAGING_URL: '', PREVIEW_URL: 'https://pr-13.staging.plugin.example.com', DEPLOY_SHOWN: '' };
+  for (const [extra, staging] of [
+    [{ STATUS_STATE: 'success', DEPLOY_STATE: 'deployed', STAGING_URL: 'https://staging.plugin.example.com', DEPLOY_SHOWN: '13' }, ['success', 'This pull request is on staging', 'https://staging.plugin.example.com']],
+    [{ STATUS_STATE: 'success', DEPLOY_STATE: 'previewed', DEPLOY_SHOWN: '14' }, ['success', 'Only at its own address: staging shows #14', 'https://example.com/run']],
+    [{ STATUS_STATE: 'success', DEPLOY_STATE: 'previewed' }, ['success', 'Only at its own address', 'https://example.com/run']],
+    [{ STATUS_STATE: 'failure', DEPLOY_STATE: 'failed' }, ['failure', 'Staging deploy: failure', 'https://example.com/run']],
+  ]) {
+    const calls = api(t);
+    await main('status', env(scratch(t), request({ folder: 'deploy/x' }), { STATUS_URL: 'https://example.com/run', ...urls, ...extra }));
+    assert.deepEqual(calls.map(call => { const { state, context, description, target_url } = JSON.parse(call.options.body); return [context, state, description, target_url]; }), [
+      ['service-deploy/staging/deploy/x', ...staging],
+      ['service-deploy/preview/deploy/x', 'success', 'This pull request has its own address', 'https://pr-13.staging.plugin.example.com'],
+    ]);
+  }
+});
+
+test('the workflow carries that address from the deploy job to the report', () => {
+  assert.match(job('deploy'), /\n {6}preview: \$\{\{ steps\.deploy\.outputs\.preview \}\}\n/);
+  assert.match(job('report'), /\n {10}PREVIEW_URL: \$\{\{ needs\.deploy\.outputs\.preview \}\}\n/);
 });
 
 test('the pull request that takes a closed one\'s place gets the status', async t => {

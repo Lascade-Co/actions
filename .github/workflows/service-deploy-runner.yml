@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/service-deploy control/scripts/vinext
-          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access,shared-preview}.mjs; do
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access,shared-preview,staging-worker}.mjs; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
             mv "control/$file.tmp" "control/$file"
@@ -127,7 +127,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/service-deploy control/scripts/vinext
-          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access,shared-preview}.mjs; do
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access,shared-preview,staging-worker}.mjs; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
             mv "control/$file.tmp" "control/$file"
@@ -224,7 +224,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/service-deploy control/scripts/vinext
-          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access,shared-preview}.mjs; do
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access,shared-preview,staging-worker}.mjs; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
             mv "control/$file.tmp" "control/$file"
@@ -324,6 +324,7 @@ jobs:
       since: ${{ steps.deploy.outputs.since }}
       url: ${{ steps.deploy.outputs.url }}
       shown: ${{ steps.deploy.outputs.shown }}
+      preview: ${{ steps.deploy.outputs.preview }}
     # One upload at a time. A run may upload several Workers and a job has one
     # group, so all service deploys share it.
     concurrency:
@@ -350,7 +351,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/service-deploy control/scripts/vinext
-          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access,shared-preview}.mjs; do
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access,shared-preview,staging-worker}.mjs; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
             mv "control/$file.tmp" "control/$file"
@@ -470,7 +471,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/service-deploy control/scripts/vinext
-          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access,shared-preview}.mjs; do
+          for file in scripts/service-deploy/{cli,contract,jsonc,build,deploy,staging,handover}.mjs scripts/vinext/{config,build,deploy,secrets,source,static-worker,staging-access,shared-preview,staging-worker}.mjs; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
             mv "control/$file.tmp" "control/$file"
@@ -503,6 +504,7 @@ jobs:
           DEPLOY_SINCE: ${{ needs.deploy.outputs.since }}
           STAGING_URL: ${{ needs.deploy.outputs.url }}
           DEPLOY_SHOWN: ${{ needs.deploy.outputs.shown }}
+          PREVIEW_URL: ${{ needs.deploy.outputs.preview }}
           STATUS_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
         run: node control/scripts/service-deploy/cli.mjs status
 

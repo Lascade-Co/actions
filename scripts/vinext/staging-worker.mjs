@@ -1,9 +1,9 @@
 // A site's staging Worker: <worker>-staging, whose custom domain staging.<domain>
 // serves its own production, with each pull request's Preview one label below.
-// `infra` makes it; until the deploy token can reach it, a site has none.
+// `infra` makes it; until the deploy token can reach it, a site has none. The
+// service runner uses this file for its services too.
 //
-// cli.mjs hands deployThroughStaging to deploy(), so that deploy.mjs, which the
-// service runner downloads too, does not import this file.
+// It imports deploy.mjs, so deploy() is handed deployThroughStaging by cli.mjs.
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,9 +11,13 @@ import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { assert, bindingKeys } from './config.mjs';
 import { activeOrUndefined, assertRequiredSecretBindings, cloudflareEnvironment, deletePreview, deployNative, isCurrent, listVersions, newest } from './deploy.mjs';
-import { isOutrun, isShowable, pullOf, runTag, shownMessage } from './shared-preview.mjs';
+import { isOutrun, isShowable, orNull, pullOf, runTag, shownMessage } from './shared-preview.mjs';
 
 export const stagingWorkerName = worker => `${worker}-staging`;
+// Errors a caller may act on: `not-ours`, `no-address`, `overtaken`.
+function check(condition, code, message) {
+  if (!condition) throw Object.assign(new Error(message), { code });
+}
 const scriptPath = ({ account_id, worker }) => `/accounts/${account_id}/workers/scripts/${worker}`;
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -74,7 +78,7 @@ export async function provenStagingWorker({ repo, account_id, worker }, cloudfla
 
 // The code and how it is built. Everything else on the staging Worker comes from
 // `previews`, so a key that is not listed here is never carried over.
-const codeKeys = ['account_id', 'compatibility_date', 'compatibility_flags', 'main', 'assets', 'rules', 'jsx_factory', 'jsx_fragment', 'no_bundle', 'exports', 'secrets'];
+const codeKeys = ['account_id', 'compatibility_date', 'compatibility_flags', 'main', 'assets', 'rules', 'jsx_factory', 'jsx_fragment', 'no_bundle', 'upload_source_maps', 'exports', 'secrets'];
 const stagingKeys = [...bindingKeys, 'vars', 'compatibility_date', 'compatibility_flags', 'observability', 'limits', 'placement', 'cache'];
 
 // The Wrangler config for the staging Worker, from a bundle's sanitized one.
@@ -130,9 +134,9 @@ export async function shownOnStaging(info, cloudflare) {
     const [, repo, number] = /^(Lascade-Co\/[A-Za-z0-9_.-]+)(?:#(\d{1,7}))?@[a-f0-9]{40}$/.exec(message) ?? [];
     const [, run] = /^run-(\d+)-/.exec(version.annotations['workers/tag'] ?? '') ?? [];
     if (repo?.toLowerCase() === info.repo.toLowerCase() && run) return { shown: { number: number && Number(number), run: Number(run) }, secrets };
-    assert(!/^Lascade-Co\//i.test(message), notOurs);
+    check(!/^Lascade-Co\//i.test(message), 'not-ours', notOurs);
   }
-  assert(bindings.length === 0, notOurs);
+  check(bindings.length === 0, 'not-ours', notOurs);
   return { shown: undefined, secrets };
 }
 
@@ -165,21 +169,23 @@ const pullAddress = number => urls => urls.filter(url => typeof url === 'string'
 
 // Deploys the bundle to the staging Worker itself, so that staging.<domain> shows
 // it. `plan` is a pull request's own (it wants the place, and the newest run wins)
-// or a `shared` one, which only fills in when no open pull request is shown.
-async function show(plan, { github, cloudflare, runId, previewSecrets, secrets, configPath, wranglerBin, env, execute, pause }) {
+// or a `shared` one, which only fills in when no open pull request is shown. With
+// `empty` it is the placeholder, which only replaces a pull request that is gone.
+async function show(plan, { empty = false, github, cloudflare, runId, previewSecrets, secrets, configPath, wranglerBin, env, execute, pause }) {
   assert(Number.isSafeInteger(runId) && runId > 0, 'A run id is required');
   const { repo, project } = plan;
   const worker = stagingWorkerName(project.worker_name);
   const info = { repo, account_id: project.account_id, worker };
   const path = scriptPath(info);
   const number = plan.target === 'pr' ? plan.pr_number : plan.shown_pr;
-  const current = () => isCurrent({ ...plan, target: 'shared', shown_pr: number }, github);
+  const current = async () => empty || isCurrent({ ...plan, target: 'shared', shown_pr: number }, github);
   const { shown, secrets: held } = await shownOnStaging(info, cloudflare);
   if (plan.target === 'pr') {
     if (await isOutrun(shown, { repo, number, runId, github })) return { state: 'superseded', shown: shown.number };
   } else if (shown?.number && isShowable(await pullOf(repo, shown.number, github), repo)) {
     return { state: 'kept', shown: shown.number };
   }
+  if (empty && !shown?.number) return { state: 'absent' };
   const { schedules } = await cloudflare(`${path}/schedules`);
   assert(Array.isArray(schedules) && schedules.length === 0, `The staging Worker ${worker} has a schedule, which would run unmerged code by itself; remove it in Cloudflare`);
   const queue = await consumedQueue(info, cloudflare);
@@ -227,7 +233,7 @@ export async function deployThroughStaging(plan, { config, ...options }) {
   if (plan.target === 'pr') {
     result = await deployNative(view, { ...options, previewUrl: pullAddress(plan.pr_number) });
     if (result.state === 'deployed') {
-      assert(result.preview_url, `The Preview has no address pr-${plan.pr_number}.staging.<domain>: turn Preview on for the custom domain of ${worker}`);
+      check(result.preview_url, 'no-address', `The Preview has no address pr-${plan.pr_number}.staging.<domain>: turn Preview on for the custom domain of ${worker}`);
       // The pull request's own address is up, so a failure here is reported beside it
       // and fails the run at its end.
       const staging = await show(plan, options).catch(error => {
@@ -239,14 +245,34 @@ export async function deployThroughStaging(plan, { config, ...options }) {
     }
   } else if (plan.target === 'shared') {
     result = await show(plan, options);
+    if (result.state === 'deployed' && plan.shown_pr) {
+      // Its own Preview, if it has one there, tells the address.
+      const own = await orNull(cloudflare(`/accounts/${project.account_id}/workers/workers/${worker}/previews/pr-${plan.shown_pr}`));
+      const url = pullAddress(plan.shown_pr)(own?.urls ?? []);
+      if (url) result = { ...result, staging_url: url.replace(`//pr-${plan.shown_pr}.`, '//') };
+    }
     // For main a newer push asks again. Nothing does for a pull request, and a
     // closed one may still be up.
-    assert(result.state !== 'superseded' || !plan.shown_pr, `#${plan.shown_pr} changed before it could take over, so staging was not updated. If its own run does not put it there, run the workflow by hand on main`);
+    check(result.state !== 'superseded' || !plan.shown_pr, 'overtaken', `#${plan.shown_pr} changed before it could take over, so staging was not updated. If its own run does not put it there, run the workflow by hand on main`);
   } else {
     result = await deployNative(view, options);
   }
   assert(isDeepStrictEqual(await activeOrUndefined(cloudflare, livePath), before), 'The live Worker changed during this run, which only deploys to its staging Worker');
   return { ...result, staging_worker: true };
+}
+
+// Puts the placeholder back when staging shows a pull request that is gone, for a
+// service, which has nothing else to show there. `worker` is the live one.
+export async function emptyStaging({ repo, account_id, worker, sha }, options) {
+  const directory = mkdtempSync(join(tmpdir(), 'staging-placeholder-'));
+  try {
+    writeFileSync(join(directory, 'placeholder.mjs'), "export default { fetch: () => new Response('Nothing is on staging yet.', { status: 404 }) };\n");
+    const configPath = join(directory, 'wrangler.json');
+    writeFileSync(configPath, JSON.stringify({ name: stagingWorkerName(worker), account_id, compatibility_date: '2025-09-01', main: 'placeholder.mjs', no_bundle: true, workers_dev: false, preview_urls: false }));
+    const plan = { target: 'shared', repo, sha, project: { account_id, worker_name: worker, runtime_secrets: [] } };
+    const result = await show(plan, { ...options, empty: true, configPath, secrets: {}, previewSecrets: [] });
+    return result.state === 'deployed' ? { state: 'cleared' } : result;
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
 // A closed pull request's Preview, on the staging Worker and, from before the site
