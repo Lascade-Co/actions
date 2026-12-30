@@ -11,7 +11,7 @@ import { assert } from '../vinext/config.mjs';
 import { run } from '../vinext/build.mjs';
 import { deletePreview as deletePullPreview } from '../vinext/deploy.mjs';
 import { address, hasStaleSecrets, isOutrun, isShowable, notFound, orNull, previewName, previewPath, pullOf, readPreview, runTag, showablePulls, shownMessage } from '../vinext/shared-preview.mjs';
-import { deployThroughStaging, emptyStaging, hasStagingWorker, shownOnStaging, stagingWorkerName } from '../vinext/staging-worker.mjs';
+import { deployThroughStaging, emptyStaging, hasAddress, hasStagingWorker, shownOnStaging, stagingWorkerName } from '../vinext/staging-worker.mjs';
 import { bindingNames, previewConfig, previewsBeyond, settingsFor, targetsOf } from './contract.mjs';
 import { checkArtifact, checkOwner, currentState, secretTypes } from './deploy.mjs';
 
@@ -218,12 +218,17 @@ async function stagingWorkerOf({ repo, account_id, worker }, { cloudflare, pause
 
 // Shows a pull request on the staging Worker: its own Preview, and staging if its
 // run is the newest. As `successor` it only takes the place of one that is gone.
-async function showOnWorker(plan, wrangler, options, successor = false) {
+// `used`: the staging Worker has shown something before, so it has the address.
+// Otherwise that is found out first; without it this throws `no-address`.
+async function showOnWorker(plan, wrangler, options, { used, successor = false }) {
   const { bundleRoot, runId, env, github, cloudflare, pause, execute = run, wranglerBin } = options;
   const info = checkBase(plan, options);
   const current = async () => isShowable(await pullOf(plan.repo, plan.pr_number, github), plan.repo, plan.sha);
   if (!await current()) return { state: 'superseded' };
   const { required, chosen } = await prepareUpload(plan, wrangler, options);
+  if (!used && !await hasAddress(info, plan.pr_number, { ...options, execute, env: wranglerEnv(info, env) })) {
+    throw Object.assign(new Error(`${stagingWorkerName(info.worker)} does not have the address staging.<domain> with Preview on yet`), { code: 'no-address' });
+  }
   const before = await productionSnapshot(info, cloudflare);
   const work = mkdtempSync(join(tmpdir(), 'service-staging-'));
   try {
@@ -234,7 +239,7 @@ async function showOnWorker(plan, wrangler, options, successor = false) {
     };
     const result = await deployThroughStaging(view, {
       config: { ...previewConfig(wrangler, plan.deployments[0]), secrets: { required } }, configPath: join(work, 'wrangler.json'),
-      secrets: chosen, previewSecrets: required, env: wranglerEnv(info, env), beforeApp: current, wranglerBin, execute, github, cloudflare, pause, runId,
+      secrets: chosen, previewSecrets: required, env: wranglerEnv(info, env), beforeApp: current, wranglerBin, execute, github, cloudflare, pause, runId, keepDrafts: true,
     });
     assert(isDeepStrictEqual(await productionSnapshot(info, cloudflare), before), 'The upload changed production');
     if (successor) return result.state === 'deployed' ? { state: 'deployed', shown: plan.pr_number, url: result.staging_url ?? '' } : { state: result.state, shown: result.shown };
@@ -247,53 +252,81 @@ async function showOnWorker(plan, wrangler, options, successor = false) {
 
 const withDefaults = options => ({ env: process.env, pause: wait, ...options });
 
+const untilThen = error => console.log(`${error.message}. Until then staging stays on the live Worker's Preview.`);
+
 // A pull request, on the staging Worker if the service has one.
 export async function stageAnywhere(plan, wrangler, given) {
   const options = withDefaults(given);
-  const info = checkBase(plan, options);
-  if (await stagingWorkerOf(info, options)) {
-    try {
-      return await showOnWorker(plan, wrangler, options);
-    } catch (error) {
-      if (error.code !== 'no-address') throw error;
-      console.log(`${error.message}. Until then staging stays on the live Worker's Preview.`);
-    }
+  const found = await stagingWorkerOf(checkBase(plan, options), options);
+  if (!found) return deployStaging(plan, wrangler, options);
+  try {
+    return await showOnWorker(plan, wrangler, options, { used: Boolean(found.shown) });
+  } catch (error) {
+    // Once it had the address, the live Worker is no place for a pull request.
+    if (found.shown || error.code !== 'no-address') throw error;
+    untilThen(error);
+    return deployStaging(plan, wrangler, options);
   }
-  return deployStaging(plan, wrangler, options);
 }
 
 // A pull request closed. `next` is the one that takes its place, if any. A closed
-// one never stays because its successor could not be shown.
+// one never stays because its successor could not be shown, or because one of the
+// two Workers gave an error: both are tried, then the first error is reported.
 export async function closeAnywhere({ number, sha, ...info }, given, next) {
   const options = withDefaults(given);
-  const onLive = () => (next ? deployStaging(next.plan, next.wrangler, { ...options, replaces: number }) : closeStaging({ ...info, number }, options));
+  const wrangling = { ...options, env: wranglerEnv(info, options.env) };
+  const leaveLive = () => closeStaging({ ...info, number }, options);
+  const replaceLive = () => (next ? deployStaging(next.plan, next.wrangler, { ...options, replaces: number }) : leaveLive());
   // Asked of GitHub: it may have been reopened since.
   if ((await pullOf(info.repo, number, options.github)).state !== 'closed') return { state: 'kept' };
-  let found;
-  try {
-    found = await stagingWorkerOf(info, options);
-  } catch (error) {
-    await closeStaging({ ...info, number }, options).catch(failure => console.log(`The closed pull request may still be on the live Worker's Preview: ${failure.message}`));
-    throw error;
+  const errors = [];
+  const attempt = async (what, act) => {
+    try { return await act(); }
+    catch (error) {
+      errors.push(error);
+      console.log(`${what}: ${error.message}`);
+      return undefined;
+    }
+  };
+  const finish = outcome => {
+    if (errors.length) throw errors[0];
+    return outcome;
+  };
+
+  const found = await attempt('The staging Worker gave no clear answer', async () => await stagingWorkerOf(info, options) ?? 'none');
+  if (found === 'none') return replaceLive();
+  if (!found) {
+    await attempt('The closed pull request may still be on the live Worker\'s Preview', leaveLive);
+    return finish();
   }
-  if (!found) return onLive();
-  const own = () => deletePullPreview({
-    target: 'pr', pr_number: number, project: { account_id: info.account_id, worker_name: stagingWorkerName(info.worker), preview_mode: 'native', preview_name: `pr-${number}`, runtime_secrets: [] },
-  }, { ...options, env: wranglerEnv(info, options.env) });
-  // Nothing was ever on it: the address is still the live Worker's Preview.
-  if (!found.shown) {
-    await own();
-    return onLive();
-  }
-  let outcome, failure;
+
+  // What takes its place. Undefined: nothing did.
+  const used = Boolean(found.shown);
+  let outcome, live = leaveLive;
   if (next) {
-    try { outcome = await showOnWorker(next.plan, next.wrangler, options, true); }
-    catch (error) { if (error.code !== 'overtaken') failure = error; }
+    outcome = await attempt(`#${next.plan.pr_number} could not be shown`, async () => {
+      try {
+        const result = await showOnWorker(next.plan, next.wrangler, options, { used, successor: used });
+        return result.state === 'superseded' ? undefined : result;
+      } catch (error) {
+        if (error.code === 'overtaken') return undefined;
+        if (error.code !== 'no-address') throw error;
+        untilThen(error);
+        live = replaceLive;
+        return undefined;
+      }
+    });
   }
-  if (!outcome || outcome.state === 'superseded') outcome = await emptyStaging({ ...info, sha }, { ...options, env: wranglerEnv(info, options.env) });
-  await own();
-  // From before the staging Worker had the address.
-  await closeStaging({ ...info, number }, options).catch(error => console.log(`The earlier Preview on the live Worker was left alone: ${error.message}`));
-  if (failure) throw failure;
-  return outcome;
+  if (used && !outcome) {
+    outcome = await attempt('Staging was not emptied', async () => {
+      try { return await emptyStaging({ ...info, sha }, wrangling); }
+      catch (error) { throw new Error(`${error.message}. Staging may still show #${number}: run this job again`); }
+    });
+  }
+  await attempt(`pr-${number} was not deleted from the staging Worker`, () => deletePullPreview({
+    target: 'pr', pr_number: number, project: { account_id: info.account_id, worker_name: stagingWorkerName(info.worker), preview_mode: 'native', preview_name: `pr-${number}`, runtime_secrets: [] },
+  }, wrangling));
+  // On the live Worker it leaves the Preview from before staging had the address.
+  const there = await attempt('The live Worker\'s Preview was not cleared', live);
+  return finish(outcome ?? there);
 }

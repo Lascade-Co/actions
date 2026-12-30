@@ -23,7 +23,7 @@ const label = (number, commit = other) => `${repo}#${number}@${commit}`;
 // `shown`: what the staging Worker's own deploy shows, or nothing for the
 // placeholder. `old`: the pull request on the live Worker's Preview `staging`.
 function world(t, {
-  number = 12, wrangler = stagingConfig(), base = stagingConfig(), folder, pulls = [pull(12)], shown, old, previews = [], status, foreign = false, addressed = true,
+  number = 12, wrangler = stagingConfig(), base = stagingConfig(), folder, pulls = [pull(12)], shown, old, previews = [], status, foreign = false, addressed = true, unaddressed = [], fault = () => {},
   values = { EXAMPLE_APP_CODE: 'code', EXAMPLE_ORIGIN: 'origin', EXAMPLE_UNUSED: 'x' }, runId = 500, on = () => {},
 } = {}) {
   const box = scratch(t);
@@ -57,6 +57,7 @@ function world(t, {
   const fail = (code, path) => { throw new Error(`API request failed (${code}) at ${path}`); };
   const cloudflare = async path => {
     on({ path, state });
+    fault(path);
     if (path.endsWith(`/services/${live}`)) return { default_environment: { script: { last_deployed_from: 'wrangler' } } };
     if (path.includes('/queues?')) return [];
     const [, worker, rest] = /\/workers\/(?:scripts|workers)\/([a-z0-9-]+)\/(.+)$/.exec(path) ?? assert.fail(path);
@@ -69,7 +70,7 @@ function world(t, {
     if (rest.startsWith('versions/')) return found.versions.find(item => rest.endsWith(`/${item.id}`)) ?? fail(404, path);
     const [, name, latest] = /^previews\/([a-z0-9-]+)(\/deployments\/latest)?$/.exec(rest) ?? assert.fail(path);
     const preview = found.previews[name] ?? fail(404, path);
-    const urls = worker === live ? (addressed ? [] : ['https://staging.plugin.example.com']) : addressed ? [`https://${name}.staging.plugin.example.com`] : ['https://x.example.com'];
+    const urls = worker === live ? (addressed ? [] : ['https://staging.plugin.example.com']) : addressed ? [`https://${name}.staging.plugin.example.com`] : unaddressed;
     return latest ? preview : { id: 'p', name, urls };
   };
   const github = async path => state.pulls.find(item => item.number === Number(/\/pulls\/(\d+)$/.exec(path)?.[1])) ?? assert.fail(path);
@@ -108,13 +109,15 @@ const untouchedLive = state => state.calls.every(call => !new RegExp(`(?:to|on) 
 test('a pull request gets its own address and then staging, and the live Worker is only read', async t => {
   const state = world(t, { old: 9 }), before = structuredClone(state.workers[live]);
   assert.deepEqual(await state.deploy(), { state: 'deployed', shown: 12, url: 'https://staging.plugin.example.com', preview: 'https://pr-12.staging.plugin.example.com' });
-  assert.deepEqual(state.calls, [`preview pr-12 to ${stage}`, `deploy to ${stage}`]);
+  // The placeholder first, to learn whether the address is there.
+  assert.deepEqual(state.calls, [`preview pr-12 to ${stage}`, `preview pr-12 to ${stage}`, `deploy to ${stage}`]);
+  assert.deepEqual([state.uploads[0].sent, state.uploads[0].config.previews], [{}, {}]);
   assert.deepEqual(state.workers[live], before);
   assert.equal(shows(state), label(12, sha));
 });
 
 test('it gets the values of previews and the listed secrets, a VPC service with the same id among them', async t => {
-  const state = world(t);
+  const state = world(t, { shown: { run: 1 } });
   await state.deploy();
   const [{ config, sent, files, main }] = state.uploads;
   assert.deepEqual(state.uploads[1].config, config);
@@ -131,7 +134,7 @@ test('it gets the values of previews and the listed secrets, a VPC service with 
 });
 
 test('a service in a folder goes the same way', async t => {
-  const state = world(t, { folder: 'deploy/example' });
+  const state = world(t, { folder: 'deploy/example', shown: { run: 1 } });
   assert.equal((await state.deploy()).state, 'deployed', state.lines.join('\n'));
   assert.deepEqual(state.calls, [`preview pr-12 to ${stage}`, `deploy to ${stage}`]);
 });
@@ -149,9 +152,15 @@ test('without a staging Worker that is this repo\'s, the pull request takes toda
 });
 
 test('until the staging Worker has the address, it stays with the live Worker\'s Preview', async t => {
+  for (const unaddressed of [undefined, null, [], ['https://x.example.com']]) {
+    const state = world(t, { addressed: false, unaddressed, old: 12 });
+    assert.deepEqual(await state.deploy(), { state: 'deployed', url: 'https://staging.plugin.example.com', shown: 12 }, String(unaddressed));
+    assert.deepEqual(state.calls, [`preview pr-12 to ${stage}`, `preview staging to ${live}`]);
+    // Neither the pull request's code nor a secret went to the staging Worker.
+    assert.deepEqual([state.uploads[0].sent, state.uploads[0].main.includes('Nothing is on staging yet.')], [{}, true]);
+  }
   const state = world(t, { addressed: false, old: 12 });
-  assert.deepEqual(await state.deploy(), { state: 'deployed', url: 'https://staging.plugin.example.com', shown: 12 });
-  assert.deepEqual(state.calls, [`preview pr-12 to ${stage}`, `preview staging to ${live}`]);
+  await state.deploy();
   // Closing it takes both away, and nothing is deployed to the staging Worker.
   state.calls.length = 0;
   state.pulls = [closed(12)];
@@ -171,10 +180,10 @@ test('the newest run wins, and the older one keeps its own address', async t => 
 
 test('a pull request that is gone uploads nothing; one that goes in between keeps off staging', async t => {
   for (const change of [{ state: 'closed' }, { draft: true }, { base: { ref: 'dev', repo: { full_name: repo } } }, { head: { sha: other, repo: { full_name: repo } } }]) {
-    const state = world(t, { pulls: [pull(12, change)] });
+    const state = world(t, { pulls: [pull(12, change)], shown: { run: 1 } });
     assert.deepEqual([await state.deploy(), state.calls], [{ state: 'superseded' }, []]);
   }
-  const state = world(t, { on: ({ command, state: now }) => { if (command === 'preview') now.pulls = [closed(12)]; } });
+  const state = world(t, { shown: { run: 1 }, on: ({ command, state: now }) => { if (command === 'preview') now.pulls = [closed(12)]; } });
   assert.equal((await state.deploy()).state, 'previewed');
   assert.deepEqual(state.calls, [`preview pr-12 to ${stage}`]);
 });
@@ -191,10 +200,39 @@ test('everything that is refused today is refused before an upload, and more', a
     [both(room(live)), /Durable Object/],
     [both(room(undefined)), /Durable Object/],
   ]) {
-    const state = world(t, options);
+    const state = world(t, { ...options, shown: { run: 1 } });
     assert.match((await state.deploy()).error ?? '', reason);
     assert.deepEqual(state.calls, []);
   }
+});
+
+test('a Workflow in previews is refused only where the staging Worker takes the deploy', async t => {
+  const flow = () => { const wrangler = stagingConfig(); wrangler.previews.workflows = [{ binding: 'FLOW', name: 'example-flow', class_name: 'Flow' }]; return wrangler; };
+  const before = world(t, { wrangler: flow(), base: flow(), addressed: false });
+  assert.equal((await before.deploy()).state, 'deployed', before.lines.join());
+  assert.equal(before.calls.at(-1), `preview staging to ${live}`);
+  const after = world(t, { wrangler: flow(), base: flow() });
+  assert.match((await after.deploy()).error, /Workflow/);
+  assert.equal(untouchedLive(after), true);
+});
+
+test('a secret that is no longer sent goes with the Preview that held it', async t => {
+  const state = world(t, { shown: { run: 1 }, previews: ['pr-12'] });
+  state.workers[stage].previews['pr-12'].env = { EXAMPLE_APP_CODE: { type: 'secret_text' }, GONE_SECRET: { type: 'secret_text' } };
+  assert.equal((await state.deploy()).state, 'deployed', state.lines.join());
+  assert.deepEqual(state.calls.slice(0, 2), [`preview delete pr-12 on ${stage}`, `preview pr-12 to ${stage}`]);
+});
+
+test('an error while reading the staging Worker is not taken for another repo\'s Worker', async t => {
+  const state = world(t, { fault: path => { if (path.includes(`/scripts/${stage}/versions`)) throw new Error(`API request failed (502) at ${path}`); } });
+  assert.match((await state.deploy()).error, /502/);
+  assert.deepEqual(state.calls, []);
+});
+
+test('once staging has the address, nothing goes to the live Worker, even if the staging Worker lost it', async t => {
+  const state = world(t, { shown: { run: 1 }, addressed: false });
+  assert.match((await state.deploy()).error, /pr-12\.staging\.<domain>/);
+  assert.equal(untouchedLive(state), true);
 });
 
 test('a change of the live Worker fails the run, its secrets and schedules included', async t => {
@@ -231,6 +269,54 @@ test('the next pull request takes the closed one\'s place without a gap', async 
   assert.deepEqual(await state.close(13, true), { state: 'deployed', shown: 12, url: 'https://staging.plugin.example.com' });
   assert.deepEqual(state.calls, [`deploy to ${stage}`, `preview delete pr-13 on ${stage}`]);
   assert.equal(shows(state), label(12, sha));
+});
+
+test('the first close after the address moved puts the next one on the staging Worker', async t => {
+  const state = world(t, { old: 13, pulls: [pull(12), closed(13)] });
+  assert.equal((await state.close(13, true)).state, 'deployed', state.lines.join());
+  assert.deepEqual(state.calls, [`preview pr-12 to ${stage}`, `preview pr-12 to ${stage}`, `deploy to ${stage}`, `preview delete staging on ${live}`]);
+  assert.equal(shows(state), label(12, sha));
+  // Before that, it takes the closed one's place on the live Worker.
+  const early = world(t, { old: 13, addressed: false, pulls: [pull(12), closed(13)] });
+  assert.equal((await early.close(13, true)).state, 'deployed');
+  assert.deepEqual(early.calls, [`preview pr-12 to ${stage}`, `preview staging to ${live}`]);
+  // Changed meanwhile, or not fit to be shown: only the closed one goes.
+  const changed = world(t, { old: 13, pulls: [pull(12, { draft: true }), closed(13)] });
+  assert.deepEqual([await changed.close(13, true), changed.calls], [{ state: 'deleted' }, [`preview delete staging on ${live}`]]);
+  const unfit = world(t, { old: 13, pulls: [pull(12), closed(13)], values: {} });
+  assert.match((await unfit.close(13, true)).error, /EXAMPLE_APP_CODE/);
+  assert.deepEqual(unfit.calls, [`preview delete staging on ${live}`]);
+});
+
+test('a close tries both Workers before it reports an error', async t => {
+  const failing = part => path => { if (path.includes(part)) throw new Error(`API request failed (500) at ${path}`); };
+  for (const shown of [undefined, { number: 13, run: 1 }]) {
+    const own = world(t, { shown, old: 13, previews: ['pr-13'], pulls: [closed(13)], fault: failing(`/${stage}/previews/pr-13`) });
+    assert.match((await own.close(13)).error, /500/);
+    assert.equal(own.calls.at(-1), `preview delete staging on ${live}`);
+    const old = world(t, { shown, old: 13, previews: ['pr-13'], pulls: [closed(13)], fault: failing(`/${live}/previews/staging`) });
+    assert.match((await old.close(13)).error, /500/);
+    assert.equal(old.calls.at(-1), `preview delete pr-13 on ${stage}`);
+  }
+});
+
+test('if emptying staging stops half way, the error says what to do, and the same run repairs it', async t => {
+  let broken = true;
+  const state = world(t, { shown: { number: 13, run: 1 }, old: 13, previews: ['pr-13'], pulls: [closed(13)], on: ({ command }) => { if (broken && command === 'deploy') throw new Error('no upload'); } });
+  assert.match((await state.close(13)).error, /no upload.*may still show #13.*[Rr]un this job again/s);
+  assert.deepEqual([Object.keys(state.workers[stage].previews), Object.keys(state.workers[live].previews)], [[], []]);
+  broken = false;
+  state.calls.length = 0;
+  state.workers[stage].versions = state.workers[stage].versions.filter(version => version.annotations['workers/message'] !== `${repo}@${other}`);
+  assert.deepEqual(await state.close(13), { state: 'cleared' });
+  assert.deepEqual(state.calls, [`deploy to ${stage}`]);
+});
+
+test('a draft that staging shows stays there when another one closes, as today', async t => {
+  for (const next of [false, true]) {
+    const state = world(t, { shown: { number: 14, run: 1 }, pulls: [pull(12), closed(13), pull(14, { draft: true })] });
+    assert.deepEqual([await state.close(13, next), state.calls], [{ state: 'kept', shown: 14 }, []]);
+  }
 });
 
 test('when the next one cannot be shown, the closed one still leaves', async t => {

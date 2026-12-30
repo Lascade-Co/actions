@@ -28,11 +28,31 @@ const fetchSource = async ({ repo, sha, folder }, github) => ({
 
 const readLocal = (root, name) => parseJsonc(readFileSync(join(root, name), 'utf8'), name);
 
+const outputTo = env => (name, value) => {
+  assert(!/[\r\n]/.test(String(value)), 'Workflow outputs must be single-line values');
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `${name}=${value}\n`);
+};
+
+// Reports what a deploy came to, for the log and the report job.
+export async function finish({ state, since = '', url = '', shown = '', preview = '' }, env, pull) {
+  const output = outputTo(env);
+  output('state', state);
+  output('since', since);
+  output('url', url);
+  output('shown', shown);
+  output('preview', preview);
+  if (preview) console.log(`#${pull} is at ${preview}`);
+  console.log({
+    superseded: 'A newer commit or pull request stands; nothing was uploaded.', unchanged: `Unchanged since ${since}; nothing was uploaded.`,
+    kept: 'Staging shows something else; it was left alone.', absent: 'There is no staging Preview.', deleted: 'The staging Preview was deleted.',
+    previewed: `Staging was left alone${shown ? `: it shows #${shown}` : ''}.`, cleared: 'Nothing is on staging now.', failed: 'Staging was not updated.',
+  }[state] ?? (pull === undefined ? 'Every Worker is live.' : `Staging shows #${shown}: ${url}`));
+  // Its own address is up and told above.
+  assert(state !== 'failed', 'The pull request has its own address, but staging was not updated');
+}
+
 export async function main(command, env = process.env) {
-  const output = (name, value) => {
-    assert(!/[\r\n]/.test(String(value)), 'Workflow outputs must be single-line values');
-    if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `${name}=${value}\n`);
-  };
+  const output = outputTo(env);
   const github = (path, options) => request(`https://api.github.com${path}`, env.GH_TOKEN, options);
   const cloudflare = async (path, options) => (await request(`https://api.cloudflare.com/client/v4${path}`, env.CLOUDFLARE_API_TOKEN, options)).result;
   const payload = JSON.parse(env.PAYLOAD_JSON);
@@ -146,20 +166,8 @@ export async function main(command, env = process.env) {
           : await stageAnywhere(result, files.wrangler, staging);
       }
     }
-    const { state, since = '', url = '', shown = '', preview = '' } = outcome;
-    output('state', state);
-    output('since', since);
-    output('url', url);
-    output('shown', shown);
-    output('preview', preview);
-    if (preview) console.log(`#${pull} is at ${preview}`);
-    console.log({
-      superseded: 'A newer commit or pull request stands; nothing was uploaded.', unchanged: `Unchanged since ${since}; nothing was uploaded.`,
-      kept: 'Staging shows something else; it was left alone.', absent: 'There is no staging Preview.', deleted: 'The staging Preview was deleted.',
-      previewed: `Staging was left alone${shown ? `: it shows #${shown}` : ''}.`, cleared: 'Nothing is on staging now.', failed: 'Staging was not updated.',
-    }[state] ?? (pull === undefined ? 'Every Worker is live.' : `Staging shows #${shown}: ${url}`));
-    // Its own address is up and told above.
-    assert(state !== 'failed', 'The pull request has its own address, but staging was not updated');
+    // After a close, the address is that of the one that took its place.
+    await finish(outcome, env, (closed && chosen()?.number) || pull);
   } else if (command === 'status') {
     assert(['pending', 'success', 'failure'].includes(env.STATUS_STATE), 'Invalid commit status');
     const staging = pull !== undefined;

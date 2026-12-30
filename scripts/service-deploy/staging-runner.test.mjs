@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { main } from './cli.mjs';
+import { finish, main } from './cli.mjs';
 import { account, pkg, scratch } from './fixtures.test-helpers.mjs';
 import { stagingConfig } from './staging.test-helpers.mjs';
 
@@ -204,6 +204,16 @@ test('main alone says whose staging a close may change, also when another pull r
   const asked = calls.filter(call => call.path.includes('/workers/'));
   assert.ok(asked.length > 0);
   assert.ok(asked.every(call => call.path.includes(`/accounts/${account}/`) && !call.path.includes('example-elsewhere')), asked.map(call => call.path).join());
+});
+
+test('a run whose staging part failed tells the address and ends red', async t => {
+  const lines = [];
+  t.mock.method(console, 'log', line => lines.push(line));
+  const box = scratch(t);
+  await assert.rejects(finish({ state: 'failed', shown: '', url: '', preview: 'https://pr-13.staging.plugin.example.com' }, env(box), 13), /staging was not updated/);
+  assert.equal(outputs(box).preview, 'https://pr-13.staging.plugin.example.com');
+  assert.match(lines.join('\n'), /#13 is at https:\/\/pr-13/);
+  await finish({ state: 'previewed', shown: 14, preview: 'x' }, env(box), 13);
 });
 
 test('a staging status says which pull request is shown, at its address', async t => {
