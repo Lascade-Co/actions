@@ -136,6 +136,8 @@ older check would refuse them.
 The staging site must also accept the token, which is set where its access rules
 are kept. A login page in place of an API response means it doesn't.
 
+A staging Worker with [a key of its own](#a-key-of-its-own) uses that key instead.
+
 ## The staging Worker
 
 A site can have a second Worker, `<worker>-staging`, on its own custom domain
@@ -180,7 +182,7 @@ refresh instead: the message names the Worker to add to the deploy token.
   not name a Workflow or a Durable Object class of the site's own.
 - **Secrets** are the Infisical `staging` values and the staging access token. One that
   is no longer sent is deleted from the staging Worker before the next deploy, and a
-  Preview that holds one is made again.
+  Preview that holds one is made again. The Worker's [own key](#a-key-of-its-own) stays.
 - **The live Worker** is written only by `main`'s own deploy. The other runs compare its
   active deployment before and after, and fail on a change. `main`'s deploy sets
   `workers_dev` and `preview_urls` to `false`, whatever `wrangler.jsonc` says. The
@@ -203,6 +205,33 @@ wrangler preview delete --name stg --worker-name <worker>
 **Going back.** Without the staging Worker, or without the token's access to it, the
 next runs take the earlier path again. That path needs `preview_urls: true` in
 `wrangler.jsonc` and one deploy of `main`, which switches the addresses on again.
+
+### A key of its own
+
+`infra` can give a staging Worker its own Access service token, for the staging sites
+that let this Worker in. It is three secrets, which the runner knows only by name:
+
+| Secret | Value |
+| --- | --- |
+| `STAGING_KEY_ID`, `STAGING_KEY_SECRET` | the token |
+| `STAGING_KEY_HOSTS` | a JSON array of exact, lower-case host names |
+
+`infra` writes each one to the Worker and to its Preview base settings
+(`previews_base_config`). When all three are in both places:
+
+- **`staging.<domain>`** keeps them on every deploy.
+- **Previews** get them from the base settings. Cloudflare copies those only into a new
+  Preview, so each run deletes the Preview and makes it again: its address is down for
+  that moment, and a changed host list reaches it with its next run. The base settings
+  may hold nothing else.
+- **The shared token** is not sent, and is removed where it still is.
+- **In the app,** global `fetch` sends the key to `https` addresses in the list and
+  nowhere else, `staging-*` names included. Each redirect is judged by itself. If the
+  list is empty or broken, no key is sent and the Worker's log says so.
+
+With only some of them there, pull requests, `dev` and refreshes stop before they deploy
+anything: let `infra` run, then run them again. Production never looks at the key. A
+project may not use the three names itself.
 
 ## Shared staging Preview
 

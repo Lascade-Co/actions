@@ -337,6 +337,10 @@ The commit gets two statuses: `service-deploy/preview` links the first address,
 - **Whether the address is there** is asked until the staging Worker has shown a pull
   request once: a Preview `pr-<N>` with only the placeholder is made, and its address
   read. From then on no pull request goes to the live Worker again.
+- **A key of its own.** `infra` can give the staging Worker a key for the staging sites
+  that let it in. It works [as for sites](vinext-deployment.md#a-key-of-its-own), the
+  entry in front of the built one included. A service without one gets no such entry and
+  no token. The placeholder keeps the key.
 - **When something fails on a close,** both Workers are tried before the error is
   reported. Running the job again finishes what is left.
 
