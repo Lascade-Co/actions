@@ -116,8 +116,9 @@ const isSecret = binding => binding.type === 'secret_text' || binding.type === '
 
 // What the staging Worker shows, as its active version says. A version without a
 // message (a secret was taken away) shows what the one before it did. Without any,
-// it is the placeholder if it binds nothing but `infra`'s own key. A Worker that is somebody else's is
-// refused: a site's live Worker may have a name that ends like this too.
+// it is the placeholder if it binds nothing but `infra`'s own key. A Worker that is
+// somebody else's is refused: a site's live Worker may have a name that ends like this
+// too.
 export async function shownOnStaging(info, cloudflare) {
   const path = scriptPath(info);
   const active = await activeOrUndefined(cloudflare, path);
@@ -160,8 +161,8 @@ async function hasKey({ account_id, worker }, held, cloudflare, pause) {
     'in its Preview base settings': stagingKeyNames.filter(name => base[name]?.type !== 'secret_text'),
   };
   const places = Object.entries(missing).filter(([, names]) => names.length);
-  if (places.every(([, names]) => names.length === stagingKeyNames.length) && places.length === 2) return false;
-  check(places.length === 0, 'key', `The staging key of ${worker} is incomplete: ${places.map(([place, names]) => `${names.join(', ')} missing ${place}`).join('; ')}. Nothing was deployed. infra puts the key there and repairs it: let it run, then run this again`);
+  if (Object.values(missing).every(names => names.length === stagingKeyNames.length)) return false;
+  check(places.length === 0, 'key', `The staging key of ${worker} is incomplete: ${places.map(([place, names]) => `${names.join(', ')} missing ${place}`).join('; ')}. infra puts the key there and repairs it: let it run, then run this again`);
   const foreign = [...Object.keys(base).filter(name => !stagingKeyNames.includes(name)), ...Object.keys(others).filter(name => isSet(others[name]))];
   check(foreign.length === 0, 'key', `The Preview base settings of ${worker} also hold ${foreign.join(', ')}, which every Preview would get. Only the staging key, which infra sets, may be there: remove the rest in Cloudflare, then run this again`);
   return true;
