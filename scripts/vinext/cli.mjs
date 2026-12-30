@@ -1,11 +1,12 @@
 import { appendFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { applyStagingChoice, dispatchRoute, dispatchTarget, prepare, stagingChoice, statusPlan, validateDispatch, assert } from './config.mjs';
-import { assertBaseWorker, assertGrantedByMain, assertProjectSlugOnMain, fetchSourceFiles, mainHead, projectFromSource, resolveCleanup } from './source.mjs';
+import { assertBaseWorker, assertGrantedByMain, assertProjectSlugOnMain, fetchSourceFiles, mainHead, projectFromSource, resolveCleanup, siteOnMain } from './source.mjs';
 import { build } from './build.mjs';
-import { assertAppSlug, deletePreview, deploy, request, isCurrent, previewCommentBody, upsertPreviewComment } from './deploy.mjs';
+import { assertAppSlug, deletePreview, deploy, request, isCurrent, previewCommentBody, stagingOnMain, upsertPreviewComment } from './deploy.mjs';
 import { exportSecrets, loadSecrets } from './secrets.mjs';
 import { nextDeployedPull } from './shared-preview.mjs';
+import { deletePreviews, deployThroughStaging, hasStagingWorker } from './staging-worker.mjs';
 
 function output(name, value) {
   assert(!/[\r\n]/.test(String(value)), 'Workflow outputs must be single-line values');
@@ -22,7 +23,7 @@ function logTarget(plan) {
 
 // One line on what became of the shared staging Preview.
 const stagingResult = (plan, { state, staging_url, shown }) => ({
-  deployed: `Shared staging shows ${plan.shown_pr ? `#${plan.shown_pr}` : 'main'} at ${staging_url}.`,
+  deployed: `Shared staging shows ${plan.shown_pr ? `#${plan.shown_pr}` : 'main'}${staging_url ? ` at ${staging_url}` : ''}.`,
   kept: `Shared staging keeps showing #${shown}, which is open.`,
   superseded: shown ? `Shared staging shows #${shown}, from a newer run.` : 'Shared staging was left alone: this commit is no longer the one to show.',
   off: 'Shared staging was left alone: main does not switch it on.',
@@ -37,6 +38,18 @@ const env = process.env;
 const withChoice = payload => dispatchTarget(payload) === 'shared' ? applyStagingChoice(payload, env.STAGING_CHOICE) : payload;
 // GitHub REST calls with the job's scoped app token; `options` carries method and body.
 const github = (path, options) => request(`https://api.github.com${path}`, env.GH_TOKEN, options);
+const cloudflare = async path => (await request(`https://api.cloudflare.com/client/v4${path}`, env.CLOUDFLARE_API_TOKEN)).result;
+
+// Why a refresh of staging has nowhere to go, if so. Every site asks for one when
+// main moves, whether or not it has a staging Worker.
+async function noPlaceForStaging(repo) {
+  const site = await siteOnMain(repo, github);
+  if (!site || !await hasStagingWorker(site, cloudflare)) return await stagingOnMain(repo, github) ? undefined : 'this site has no staging Worker';
+  if (!site.previews) return 'wrangler.jsonc on main has no previews block, which says what staging may use';
+  if (site.previews.d1_databases?.some(database => database.migrations_dir !== undefined)) return 'previews has D1 migrations, which are not run for staging';
+  return undefined;
+}
+
 try {
   const command = process.argv[2];
   if (command === 'preflight') {
@@ -46,11 +59,18 @@ try {
   } else if (command === 'choose-staging') {
     const payload = JSON.parse(env.PAYLOAD_JSON);
     assert(dispatchTarget(payload) === 'shared', 'Only the shared staging Preview has a choice to make');
-    const pull = await nextDeployedPull(payload.repo, github);
-    const choice = pull ? stagingChoice(pull.head.sha, pull.number) : stagingChoice(await mainHead(payload.repo, github));
-    applyStagingChoice(payload, choice);
-    output('choice', choice);
-    console.log(`Unless an open pull request is on staging by then, it gets ${pull ? `#${pull.number}` : 'main'}.`);
+    assert(env.CLOUDFLARE_API_TOKEN && env.GH_TOKEN, 'Missing deployment credentials');
+    const reason = await noPlaceForStaging(payload.repo);
+    if (reason) {
+      output('skip', 'true');
+      console.log(`Nothing to do for staging: ${reason}.`);
+    } else {
+      const pull = await nextDeployedPull(payload.repo, github);
+      const choice = pull ? stagingChoice(pull.head.sha, pull.number) : stagingChoice(await mainHead(payload.repo, github));
+      applyStagingChoice(payload, choice);
+      output('choice', choice);
+      console.log(`Unless an open pull request is on staging by then, it gets ${pull ? `#${pull.number}` : 'main'}.`);
+    }
   } else if (command === 'prepare') {
     const payload = withChoice(JSON.parse(env.PAYLOAD_JSON));
     const { project_slug } = validateDispatch(payload);
@@ -88,8 +108,9 @@ try {
     } else {
       logTarget(plan);
       assert(env.CLOUDFLARE_API_TOKEN && env.GH_TOKEN, 'Missing deployment credentials');
-      const cloudflare = async path => (await request(`https://api.cloudflare.com/client/v4${path}`, env.CLOUDFLARE_API_TOKEN)).result;
-      const result = await deletePreview(plan, { wranglerBin: env.WRANGLER_BIN, cloudflare });
+      const site = { account_id: plan.project.account_id, worker: plan.project.worker_name };
+      const remove = await hasStagingWorker(site, cloudflare) ? deletePreviews : deletePreview;
+      const result = await remove(plan, { wranglerBin: env.WRANGLER_BIN, cloudflare });
       output('state', result.state);
       const body = previewCommentBody(plan, { result: result.state === 'deleted' ? 'removed' : 'absent', runUrl: env.RUN_URL });
       // Update the existing comment only; a PR that never had a Preview gets none.
@@ -115,8 +136,9 @@ try {
       // never run in the production step, nor a production plan in the PR step.
       assert(typeof env.DEPLOY_TARGETS === 'string' && env.DEPLOY_TARGETS.split(',').includes(plan.target), `Target ${plan.target} is not allowed in this deploy step`);
       assert(env.CLOUDFLARE_API_TOKEN && env.GH_TOKEN, 'Missing deployment credentials');
-      const cloudflare = async path => (await request(`https://api.cloudflare.com/client/v4${path}`, env.CLOUDFLARE_API_TOKEN)).result;
-      const result = await deploy(plan, { bundleRoot: env.BUNDLE_ROOT, envFile: env.INFISICAL_ENV_FILE, wranglerBin: env.WRANGLER_BIN, github, cloudflare, runId: Number(env.RUN_ID) });
+      const stagingWorker = await hasStagingWorker({ account_id: plan.project.account_id, worker: plan.project.worker_name }, cloudflare);
+      if (!stagingWorker) console.log('This site has no staging Worker, or the deploy token cannot reach it: it keeps the addresses it has.');
+      const result = await deploy(plan, { bundleRoot: env.BUNDLE_ROOT, envFile: env.INFISICAL_ENV_FILE, wranglerBin: env.WRANGLER_BIN, github, cloudflare, runId: Number(env.RUN_ID), ...(stagingWorker ? { stagingDeploy: deployThroughStaging } : {}) });
       for (const [key, value] of Object.entries(result)) output(key, value);
       if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Vinext ${result.state}\n\n${plan.repo} · ${targetLabel(plan)}\n\n${plan.target === 'shared' ? stagingResult(plan, result) : result.state === 'superseded' ? 'A newer source commit superseded this request.' : plan.target === 'pr' ? `Wrangler deployed the ${result.preview_name} PR Preview at ${result.preview_url} and the production deployment stayed unchanged.${result.staging_state ? ` ${stagingResult({ shown_pr: plan.pr_number }, { ...result, state: result.staging_state, shown: result.staging_shown })}` : ''}` : plan.target === 'staging' && plan.project.preview_mode === 'native' ? `Wrangler deployed the ${result.preview_name} Worker Preview and the production deployment stayed unchanged.` : plan.target === 'staging' ? 'Cloudflare confirmed the preview version and dev alias.' : 'Cloudflare confirmed the active deployment.'}\n`);
     } else if (command === 'status') {
@@ -140,7 +162,7 @@ try {
     } else if (command === 'comment') {
       assert(plan.target === 'pr', 'Only PR Previews have a PR comment');
       const result = env.DEPLOY_STATE === 'superseded' ? 'superseded' : env.STATUS_STATE === 'success' ? 'deployed' : 'failed';
-      const body = previewCommentBody(plan, { result, previewUrl: env.PREVIEW_URL, runUrl: env.RUN_URL, staging: { state: env.STAGING_STATE, url: env.STAGING_URL, shown: env.STAGING_SHOWN } });
+      const body = previewCommentBody(plan, { result, previewUrl: env.PREVIEW_URL, runUrl: env.RUN_URL, stagingWorker: env.STAGING_WORKER === 'true', staging: { state: env.STAGING_STATE, url: env.STAGING_URL, shown: env.STAGING_SHOWN } });
       // A run whose commit is no longer the PR head never overwrites the
       // comment of a newer run; it may still create the first one.
       // COMMENT_MODE=update-only: callers outside the per-Worker deploy queue

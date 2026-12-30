@@ -17,6 +17,8 @@ defaults:
 # - pr_number, pr_action != closed: a PR Preview through the same jobs. The plan
 #   target is `pr`, which deploys only `wrangler preview --name pr-<N>`.
 #   With `staging`, the same bundle also goes to the shared Preview `staging`.
+# A site with a staging Worker, <worker>-staging, gets all of the below there instead:
+# the Preview pr-<N>, and staging as that Worker's own deploy (staging-worker.mjs).
 # - `staging` without pr_number: brings `staging` up to date when it shows no open
 #   pull request, with the next one or else main, built with staging values. The
 #   plan target is `shared`; only `wrangler preview --name staging` is deployed.
@@ -33,6 +35,8 @@ jobs:
       worker_key: ${{ steps.prepare.outputs.worker_key }}
       # `staging` without a pull request only: what to show, for the later jobs.
       staging_choice: ${{ steps.choose.outputs.choice }}
+      # The site has nowhere to show it: nothing is built.
+      staging_skip: ${{ steps.choose.outputs.skip }}
     steps:
       - name: Seal job output
         shell: bash
@@ -53,7 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview,staging-worker}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -86,10 +90,13 @@ jobs:
         env:
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
           GH_TOKEN: ${{ steps.status-token.outputs.token }}
+          # Only asks whether there is a staging Worker. This job runs none of the site's code.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: node control/scripts/vinext/cli.mjs choose-staging
 
       - name: Resolve source Worker and Infisical deployment settings
         id: prepare
+        if: ${{ steps.choose.outputs.skip != 'true' }}
         env:
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}
           STAGING_CHOICE: ${{ steps.choose.outputs.choice }}
@@ -101,12 +108,14 @@ jobs:
 
       # PRs also check that the head targets its base branch's Worker and account.
       - name: Verify requested commit is the branch or PR head
+        if: ${{ steps.choose.outputs.skip != 'true' }}
         env:
           PLAN_JSON: ${{ steps.prepare.outputs.plan }}
           GH_TOKEN: ${{ steps.status-token.outputs.token }}
         run: node control/scripts/vinext/cli.mjs verify-source
 
       - name: Mark source commit deployment pending
+        if: ${{ steps.choose.outputs.skip != 'true' }}
         env:
           PLAN_JSON: ${{ steps.prepare.outputs.plan }}
           STAGING_CHOICE: ${{ steps.choose.outputs.choice }}
@@ -156,7 +165,7 @@ jobs:
 
   build:
     needs: prepare
-    if: ${{ github.event.client_payload.pr_action != 'closed' }}
+    if: ${{ github.event.client_payload.pr_action != 'closed' && needs.prepare.outputs.staging_skip != 'true' }}
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 30
@@ -181,7 +190,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview,staging-worker}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -312,7 +321,7 @@ jobs:
   deploy:
     needs: [prepare, build]
     # Also report failures from the separate build runner without fetching deployment secrets.
-    if: ${{ always() && needs.prepare.result == 'success' && github.event.client_payload.pr_action != 'closed' }}
+    if: ${{ always() && needs.prepare.result == 'success' && github.event.client_payload.pr_action != 'closed' && needs.prepare.outputs.staging_skip != 'true' }}
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 20
@@ -340,7 +349,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview,staging-worker}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -424,7 +433,8 @@ jobs:
         run: node control/scripts/vinext/cli.mjs deploy
 
       # PRs: `wrangler preview --name pr-<N>`, then `--name staging` if switched on.
-      # Shared staging: only the latter. Production must stay unchanged.
+      # Shared staging: only the latter. Production must stay unchanged. With a staging
+      # Worker, both go there.
       - name: Deploy the PR Preview and verify production is unchanged
         if: ${{ needs.build.result == 'success' && steps.prepare.outcome == 'success' && contains(fromJSON('["pr","shared"]'), fromJSON(steps.prepare.outputs.plan).target) }}
         id: deploy_pr
@@ -467,6 +477,7 @@ jobs:
           STAGING_STATE: ${{ steps.deploy_pr.outputs.staging_state }}
           STAGING_URL: ${{ steps.deploy_pr.outputs.staging_url }}
           STAGING_SHOWN: ${{ steps.deploy_pr.outputs.staging_shown }}
+          STAGING_WORKER: ${{ steps.deploy_pr.outputs.staging_worker }}
           RUN_URL: https://ci.lascade.com/?repo=actions&run=${{ github.run_id }}&attempt=${{ github.run_attempt }}
           APP_SLUG: ${{ steps.source-token.outputs.app-slug }}
         run: node control/scripts/vinext/cli.mjs comment
@@ -526,7 +537,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview,staging-worker}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"
@@ -566,7 +577,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # Deletes Preview pr-<N>. A Preview that never existed (a draft PR) is a
+  # Deletes Preview pr-<N>, on the staging Worker too. A Preview that never existed (a draft PR) is a
   # successful no-op. Shares the deploy queue, so it cannot race a PR deploy.
   cleanup:
     needs: cleanup-source
@@ -598,7 +609,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p control/scripts/vinext
-          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview}.mjs; do
+          for file in scripts/vinext/{cli,config,build,deploy,secrets,source,static-worker,staging-access,staging-access-fetch,shared-preview,staging-worker}.mjs; do
             rm -f "control/$file.tmp"
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/Lascade-Co/actions/$CONTROL_SHA/$file" -o "control/$file.tmp"
             test -s "control/$file.tmp"

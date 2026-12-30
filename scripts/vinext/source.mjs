@@ -245,6 +245,18 @@ export async function assertGrantedByMain(plan, github) {
   assert(beyond.length === 0, `No Preview: preview binding(s) not in ${native ? 'previews' : 'env.staging'} on main as written here: ${beyond.join(', ')}. Merge that change to main on its own first, then update this branch from main. If main has changed them since, updating the branch is enough`);
 }
 
+// What a staging Worker needs to know of a site, from wrangler.jsonc on main, or
+// undefined when main has none.
+export async function siteOnMain(repo, github) {
+  let main;
+  try { main = JSON.parse(await fileAtCommit({ repo, sha: await mainHead(repo, github) }, github, 'wrangler.jsonc')); }
+  catch (error) {
+    if (/^API request failed \(404\)/.test(error.message)) return undefined;
+    throw error instanceof SyntaxError ? new Error('wrangler.jsonc on main is not valid JSON') : error;
+  }
+  return { account_id: main.account_id, worker: main.name, previews: main.previews };
+}
+
 // The project slug says whose secrets are read, so it must be one that a workflow
 // on main itself names, not only one that the request names.
 export async function assertProjectSlugOnMain(repo, sha, slug, github) {

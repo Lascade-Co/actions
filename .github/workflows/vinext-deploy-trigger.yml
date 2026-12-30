@@ -21,7 +21,8 @@ on:
         description: >-
           Also show pull requests into main, one at a time, on one shared Preview at
           staging.<production address>, and main when none is open. Turns
-          pr_previews on; the caller adds the same pull_request types.
+          pr_previews on; the caller adds the same pull_request types. A site with a
+          staging Worker has this without the input.
         required: false
         default: false
         type: boolean
@@ -124,14 +125,14 @@ jobs:
 
       # main moved, or a pull request closed without a merge (a merge pushes to
       # main). The runner decides whether staging changes and what it shows, so
-      # the commit here only has to be one of the repository's.
-      - name: Request an up-to-date shared staging Preview
+      # the commit here only has to be one of the repository's. Every site asks: a
+      # run for one without staging ends before it builds.
+      - name: Request an up-to-date staging
         if: >-
-          ${{ inputs.staging && (
-          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           (github.event_name == 'workflow_dispatch' && !github.event.inputs.pr && github.ref == 'refs/heads/main') ||
           (github.event_name == 'pull_request' && github.event.action == 'closed' &&
-          github.event.pull_request.base.ref == 'main' && !github.event.pull_request.merged)) }}
+          github.event.pull_request.base.ref == 'main' && !github.event.pull_request.merged) }}
         uses: peter-evans/repository-dispatch@v4
         with:
           token: ${{ secrets.central_dispatch_token }}
