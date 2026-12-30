@@ -181,13 +181,15 @@ export function build(plan, { appRoot, envFile, bundleRoot, execute = run, env =
   execute(p.package_manager, install, options);
   for (const name of [...p.check_scripts, p.build_script]) execute(p.package_manager, ['run', name], options);
   const source = inside(cwd, p.bundle_directory);
-  const { config, configPath } = validateBundle(source, plan, true);
+  // Whether there is a staging Worker is only known where the bundle is deployed.
+  const either = { ...plan, staging_worker: 'unknown' };
+  const { config, configPath } = validateBundle(source, either, true);
   mkdirSync(bundleRoot, { recursive: true });
   cpSync(source, bundleRoot, { recursive: true, dereference: false, filter: path => !environmentFile(basename(path)) });
   writeFileSync(inside(bundleRoot, relative(source, configPath)), JSON.stringify(config));
   writeFileSync(join(bundleRoot, 'vinext-release.json'), JSON.stringify({ repo: plan.repo, sha: plan.sha, target: plan.target, worker: p.worker_name }));
   stageD1Migrations(cwd, bundleRoot, plan);
   validateD1Migrations(bundleRoot, plan);
-  validateBundle(bundleRoot, plan);
+  validateBundle(bundleRoot, either);
   if (staticWorkerName(plan)) validateStaticWorker(bundleRoot);
 }
