@@ -141,6 +141,27 @@ test('pr build runs the staging Cloudflare environment and labels the release pr
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('pr build accepts preview_urls: false, which only the deploy can judge', () => {
+  const source = nativeSource();
+  const plan = planFor(prPayload, source);
+  const root = mkdtempSync(join(tmpdir(), 'vinext-pr-build-off-test-'));
+  try {
+    for (const name of ['server', 'client']) mkdirSync(join(root, 'app/dist', name), { recursive: true });
+    writeFileSync(join(root, 'app/package.json'), JSON.stringify(source.pkg));
+    writeFileSync(join(root, 'app/pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+    writeFileSync(join(root, 'app/dist/server/index.mjs'), 'export default {};');
+    writeFileSync(join(root, 'app/dist/server/wrangler.json'), JSON.stringify({
+      name: 'example-web', account_id: 'b'.repeat(32), targetEnvironment: 'staging', main: 'index.mjs', assets: { directory: '../client', binding: 'ASSETS' }, no_bundle: true,
+      workers_dev: false, preview_urls: false, images: { binding: 'IMAGES' }, previews: source.wrangler.previews,
+    }));
+    writeFileSync(join(root, 'build.json'), JSON.stringify({ NEXT_PUBLIC_API_URL: 'https://x' }));
+    const bundleRoot = join(root, 'bundle');
+    build(plan, { appRoot: join(root, 'app'), envFile: join(root, 'build.json'), bundleRoot, env: {}, execute() {} });
+    assert.equal(validateBundle(bundleRoot, { ...plan, staging_worker: true }).config.preview_urls, false);
+    assert.throws(() => validateBundle(bundleRoot, plan), /enable preview_urls/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('pr target refuses a source without a previews block', () => {
   assert.throws(() => projectFromSource(prPayload, aliasSource(), values), /previews block/);
   const noPreviews = nativeSource();

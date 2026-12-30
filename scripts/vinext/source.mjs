@@ -254,7 +254,9 @@ export async function siteOnMain(repo, github) {
     if (/^API request failed \(404\)/.test(error.message)) return undefined;
     throw error instanceof SyntaxError ? new Error('wrangler.jsonc on main is not valid JSON') : error;
   }
-  return { account_id: main.account_id, worker: main.name, previews: main.previews };
+  assert(/^[a-f0-9]{32}$/.test(main?.account_id ?? '') && /^[a-z0-9][a-z0-9-]{0,62}$/.test(main.name ?? ''), 'wrangler.jsonc on main must name a valid account and Worker');
+  const live = key => main.env?.production?.[key] ?? main[key];
+  return { account_id: main.account_id, worker: main.name, previews: main.previews, addresses_off: live('workers_dev') === false && live('preview_urls') === false };
 }
 
 // The project slug says whose secrets are read, so it must be one that a workflow

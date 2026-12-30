@@ -16,18 +16,54 @@ import { isOutrun, isShowable, pullOf, runTag, shownMessage } from './shared-pre
 export const stagingWorkerName = worker => `${worker}-staging`;
 const scriptPath = ({ account_id, worker }) => `/accounts/${account_id}/workers/scripts/${worker}`;
 
-// The token may not reach the Worker (403) or there is none (404): both mean the
-// site is not switched. Any other failure says nothing, so it stops the run.
-export async function hasStagingWorker({ account_id, worker }, cloudflare) {
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+// A rate limit, a server's fault or a lost connection may pass; nothing else does.
+const mayPass = error => /^API request failed \((?:429|5\d\d)\)/.test(error.message) || error instanceof TypeError || ['TimeoutError', 'AbortError'].includes(error.name);
+async function patiently(ask, { pause = wait, stopped = () => false } = {}) {
+  for (const delay of [500, 1000, undefined]) {
+    try { return await ask(); }
+    catch (error) {
+      if (delay === undefined || !mayPass(error)) throw error;
+      await pause(delay);
+      if (stopped()) throw error;
+    }
+  }
+}
+
+// Whether the site has a staging Worker, for a run that may stop. A refusal (400,
+// 401, 403) or a missing Worker (404) means it has none; any other answer that does
+// not show a served version says nothing, so it throws.
+export async function hasStagingWorker({ account_id, worker }, cloudflare, options) {
   const name = stagingWorkerName(worker);
   if (name.length > 63) return false;
+  let result;
   try {
-    await cloudflare(`${scriptPath({ account_id, worker: name })}/deployments`);
-    return true;
+    result = await patiently(() => cloudflare(`${scriptPath({ account_id, worker: name })}/deployments`), options);
   } catch (error) {
-    if (/^API request failed \((?:403|404)\)/.test(error.message)) return false;
+    if (/^API request failed \((?:400|401|403|404)\)/.test(error.message)) return false;
     throw error;
   }
+  assert(Array.isArray(result?.deployments) && typeof result.deployments[0]?.versions?.[0]?.version_id === 'string', `Cloudflare gave an unexpected answer about the Worker ${name}`);
+  return true;
+}
+
+// The same for a production deploy, which must not depend on it: true only for a
+// staging Worker that is there and is this site's. Never throws, and gives up after
+// `limit` milliseconds.
+export async function provenStagingWorker({ repo, account_id, worker }, cloudflare, { limit = 12000, pause, log = console.log } = {}) {
+  let timer, over = false;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => { over = true; reject(new Error('no answer in time')); }, limit); });
+  const ask = async () => {
+    if (!await hasStagingWorker({ account_id, worker }, cloudflare, { pause, stopped: () => over })) throw new Error('there is none, or the deploy token cannot reach it');
+    await patiently(() => shownOnStaging({ repo, account_id, worker: stagingWorkerName(worker) }, cloudflare), { pause, stopped: () => over });
+  };
+  try {
+    await Promise.race([ask(), late]);
+    return true;
+  } catch (error) {
+    log(`No staging Worker taken into account, so the live Worker keeps the addresses wrangler.jsonc gives it: ${error.message}`);
+    return false;
+  } finally { clearTimeout(timer); }
 }
 
 // The code and how it is built. Everything else on the staging Worker comes from
@@ -46,7 +82,8 @@ export function stagingConfig(config, plan) {
   assert(previews && typeof previews === 'object', 'A staging Worker needs a previews block in wrangler.jsonc');
   // Workflow names are shared across the account: a second Worker would take it over.
   assert(!previews.workflows?.length, 'previews names a Workflow, which can\'t be on a staging Worker; remove it from previews');
-  assert((previews.durable_objects?.bindings ?? []).every(binding => binding.script_name), 'previews has a Durable Object class of this Worker, which can\'t be on a staging Worker yet; remove it from previews');
+  // Its class lives on the live Worker, with the live data, or needs one made here.
+  assert((previews.durable_objects?.bindings ?? []).every(({ script_name }) => script_name && ![live, stagingWorkerName(live)].includes(script_name)), 'previews has a Durable Object class of this Worker, which can\'t be on a staging Worker yet; remove it from previews');
   const name = stagingWorkerName(live);
   const values = {};
   for (const key of stagingKeys) {
@@ -93,6 +130,29 @@ export async function shownOnStaging(info, cloudflare) {
   return { shown: undefined, secrets };
 }
 
+// Queue consumers are set on the queue, not in the config, so one put there by hand
+// would keep running. The token may not reach queues; that is said, not refused.
+async function consumedQueue({ account_id, worker }, cloudflare) {
+  const seen = new Set();
+  try {
+    for (let page = 1; page <= 100; page++) {
+      const queues = await cloudflare(`/accounts/${account_id}/queues?page=${page}`);
+      assert(Array.isArray(queues), 'Cloudflare gave an unexpected list of queues');
+      const fresh = queues.filter(queue => !seen.has(queue.queue_name));
+      if (!fresh.length) return undefined;
+      for (const { queue_name, consumers } of fresh) {
+        if (consumers?.some(consumer => [consumer.script, consumer.script_name, consumer.service].includes(worker))) return queue_name;
+        seen.add(queue_name);
+      }
+    }
+    throw new Error('The list of queues has too many pages');
+  } catch (error) {
+    if (!/^API request failed \((?:400|401|403|404)\)/.test(error.message)) throw error;
+    console.log('The deploy token could not look for queue consumers on the staging Worker.');
+    return undefined;
+  }
+}
+
 // The pull request's address on the staging Worker, if Cloudflare gave it.
 const pullAddress = number => urls => urls.filter(url => typeof url === 'string').map(url => (/^[a-z]+:\/\//i.test(url) ? url : `https://${url}`).replace(/\/$/, ''))
   .find(url => new RegExp(`^https://pr-${number}\\.staging\\.[a-z0-9.-]+$`).test(url)) ?? '';
@@ -116,6 +176,8 @@ async function show(plan, { github, cloudflare, runId, previewSecrets, secrets, 
   }
   const { schedules } = await cloudflare(`${path}/schedules`);
   assert(Array.isArray(schedules) && schedules.length === 0, `The staging Worker ${worker} has a schedule, which would run unmerged code by itself; remove it in Cloudflare`);
+  const queue = await consumedQueue(info, cloudflare);
+  assert(queue === undefined, `The staging Worker ${worker} consumes the queue ${queue}, which would run unmerged code by itself; remove that consumer in Cloudflare`);
   if (!await current()) return { state: 'superseded' };
   const directory = mkdtempSync(join(tmpdir(), 'vinext-staging-'));
   try {

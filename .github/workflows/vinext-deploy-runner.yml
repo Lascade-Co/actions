@@ -144,7 +144,7 @@ jobs:
           node control/scripts/vinext/cli.mjs comment
 
       - name: Report a shared staging preparation failure
-        if: ${{ failure() && github.event.client_payload.staging && !github.event.client_payload.pr_number && steps.status-token.outcome == 'success' }}
+        if: ${{ failure() && github.event.client_payload.staging && !github.event.client_payload.pr_number && steps.status-token.outcome == 'success' && steps.choose.outputs.quiet != 'true' }}
         env:
           PLAN_JSON: ${{ steps.prepare.outputs.plan }}
           PAYLOAD_JSON: ${{ toJSON(github.event.client_payload) }}

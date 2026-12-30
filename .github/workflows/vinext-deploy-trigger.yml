@@ -133,6 +133,8 @@ jobs:
           (github.event_name == 'workflow_dispatch' && !github.event.inputs.pr && github.ref == 'refs/heads/main') ||
           (github.event_name == 'pull_request' && github.event.action == 'closed' &&
           github.event.pull_request.base.ref == 'main' && !github.event.pull_request.merged) }}
+        # The production deploy was asked for above; this must not turn the run red.
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
         uses: peter-evans/repository-dispatch@v4
         with:
           token: ${{ secrets.central_dispatch_token }}

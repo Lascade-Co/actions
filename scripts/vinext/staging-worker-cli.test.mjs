@@ -22,14 +22,16 @@ const caller = 'jobs:\n  deploy:\n    uses: Lascade-Co/actions/.github/workflows
 const on = `${caller}    with:\n      staging: true\n`;
 
 // GitHub and Cloudflare. `stageStatus` is what a GET of the staging Worker answers.
-function answers({ stageStatus = 200, workflow = caller, main = wrangler, pulls = [pull], uploads = () => [] } = {}) {
+function answers({ stageStatus = 200, stageBody, workflow = caller, main = wrangler, pulls = [pull], uploads = () => [] } = {}) {
   const asked = [];
   const respond = url => {
     const path = url.pathname.replace('/client/v4', '');
     asked.push(`${url.hostname}${path}`);
     if (url.hostname === 'api.cloudflare.com') {
+      if (path.endsWith('/queues')) return { success: true, result: [] };
       const [, worker, rest] = /\/workers\/(?:scripts|workers)\/([a-z0-9-]+)\/(.+)$/.exec(path) ?? assert.fail(path);
       if (worker === stage && stageStatus !== 200) return new Response('{"success":false}', { status: stageStatus });
+      if (worker === stage && stageBody !== undefined) return new Response(stageBody);
       const mine = uploads().filter(upload => upload.worker === worker);
       const deploys = mine.filter(upload => upload.command === 'deploy').map((upload, index) => ({ id: `d${index}`, metadata: { created_on: '2026-02-01T00:00:00Z' }, annotations: upload.annotations }));
       const versions = [...deploys, { id: `${worker}-first`, metadata: { created_on: '2026-01-01T00:00:00Z' }, annotations: {} }];
@@ -80,24 +82,25 @@ async function cli(t, command, env, respond) {
   }
 }
 
-// `cli.mjs deploy` of a pull request, with a stand-in for Wrangler that notes its calls.
-async function deployPull(t, options) {
+// `cli.mjs deploy` of a pull request or, with `production`, of main, with a stand-in for Wrangler that notes its calls.
+async function deployPull(t, { production = false, ...options } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'vinext-staging-run-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const name of ['server', 'client']) mkdirSync(join(root, 'bundle', name), { recursive: true });
   const write = (name, value) => writeFileSync(join(root, name), typeof value === 'string' ? value : JSON.stringify(value));
   write('bundle/server/index.mjs', 'export default {};');
-  write('bundle/server/wrangler.json', { name: live, account_id: account, previews: {}, targetEnvironment: 'staging', main: 'index.mjs', assets: { directory: '../client', binding: 'ASSETS' }, no_bundle: true, workers_dev: true, preview_urls: true });
-  write('bundle/vinext-release.json', { repo, sha, target: 'pr', worker: live });
+  write('bundle/server/wrangler.json', { name: live, account_id: account, previews: {}, targetEnvironment: production ? 'production' : 'staging', main: 'index.mjs', assets: { directory: '../client', binding: 'ASSETS' }, no_bundle: true, workers_dev: true, preview_urls: true });
+  write('bundle/vinext-release.json', { repo, sha: production ? mainSha : sha, target: production ? 'production' : 'pr', worker: live });
   write('secrets.json', {});
   write('log', '');
   write('wrangler.cjs', `const { appendFileSync, readFileSync } = require('node:fs'), args = process.argv.slice(2), value = flag => args[args.indexOf(flag) + 1];
-appendFileSync(${JSON.stringify(join(root, 'log'))}, JSON.stringify({ command: args[0], name: value('--name'), worker: JSON.parse(readFileSync(value('--config'), 'utf8')).name, annotations: { 'workers/tag': value('--tag'), 'workers/message': value('--message') } }) + '\\n');`);
+appendFileSync(${JSON.stringify(join(root, 'log'))}, JSON.stringify({ command: args[0], name: value('--name'), worker: JSON.parse(readFileSync(value('--config'), 'utf8')).name, on: JSON.parse(readFileSync(value('--config'), 'utf8')).preview_urls, annotations: { 'workers/tag': value('--tag'), 'workers/message': value('--message') } }) + '\\n');`);
   const uploads = () => readFileSync(join(root, 'log'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
-  const plan = prepare(prPayload, projectFromSource(prPayload, { pkg, wrangler, submodule_repos: [] }, {}));
+  const payload = production ? { ...base, branch: 'main', sha: mainSha } : prPayload;
+  const plan = prepare(payload, projectFromSource(payload, { pkg, wrangler, submodule_repos: [] }, {}));
   const { respond } = answers({ ...options, uploads });
-  const result = await cli(t, 'deploy', { PLAN_JSON: JSON.stringify(plan), DEPLOY_TARGETS: 'pr,shared', BUNDLE_ROOT: join(root, 'bundle'), INFISICAL_ENV_FILE: join(root, 'secrets.json'), WRANGLER_BIN: join(root, 'wrangler.cjs'), RUN_ID: '5' }, respond);
-  return { ...result, uploads: uploads().map(({ command, worker }) => `${command} ${worker}`) };
+  const result = await cli(t, 'deploy', { PLAN_JSON: JSON.stringify(plan), DEPLOY_TARGETS: production ? 'production,staging' : 'pr,shared', BUNDLE_ROOT: join(root, 'bundle'), INFISICAL_ENV_FILE: join(root, 'secrets.json'), WRANGLER_BIN: join(root, 'wrangler.cjs'), RUN_ID: '5' }, respond);
+  return { ...result, uploads: uploads().map(({ command, worker, on: shown }) => `${command} ${worker}${production ? ` ${shown}` : ''}`) };
 }
 
 test('CLI deploy takes the staging Worker when it can be reached, and today\'s path when not', async t => {
@@ -107,16 +110,45 @@ test('CLI deploy takes the staging Worker when it can be reached, and today\'s p
   assert.match(there.output, /^staging_worker=true$/m);
   assert.match(there.output, /^preview_url=https:\/\/pr-42\.staging\.example\.com$/m);
   assert.match(there.output, /^staging_url=https:\/\/staging\.example\.com$/m);
-  for (const stageStatus of [403, 404]) {
+  for (const stageStatus of [400, 401, 403, 404]) {
     const none = await deployPull(t, { stageStatus });
     assert.equal(none.code, undefined, none.lines);
     assert.deepEqual(none.uploads, [`preview ${live}`]);
     assert.equal(none.output, 'state=deployed\npreview_name=pr-42\npreview_id=p\ndeployment_id=x\npreview_url=https://pr-42.example.workers.dev\n');
     assert.match(none.lines, /no staging Worker/);
   }
-  const unknown = await deployPull(t, { stageStatus: 500 });
-  assert.equal(unknown.code, 1);
-  assert.deepEqual(unknown.uploads, []);
+  for (const options of [{ stageStatus: 500 }, { stageStatus: 409 }, { stageBody: '{"success":true,"result":null}' }, { stageBody: '{}' }, { stageBody: '<html>' }]) {
+    const unknown = await deployPull(t, options);
+    assert.equal(unknown.code, 1, JSON.stringify(options));
+    assert.deepEqual(unknown.uploads, []);
+  }
+});
+
+test('CLI deploys main whatever the answer about staging is', async t => {
+  assert.deepEqual((await deployPull(t, { production: true })).uploads, [`deploy ${live} false`]);
+  for (const options of [
+    ...[400, 401, 403, 404, 409, 429, 500, 503].map(stageStatus => ({ stageStatus })),
+    ...['{}', '[]', '', '<html>', '{"success":true,"result":null}', '{"success":true,"result":{"deployments":[]}}'].map(stageBody => ({ stageBody })),
+  ]) {
+    const result = await deployPull(t, { production: true, ...options });
+    assert.equal(result.code, undefined, `${JSON.stringify(options)} ${result.lines}`);
+    assert.deepEqual(result.uploads, [`deploy ${live} true`], JSON.stringify(options));
+    assert.equal(result.lines.split('\n').filter(line => /staging Worker/.test(line)).length, 1);
+  }
+});
+
+test('CLI does not put a pull request back on a live Worker whose addresses are off', async t => {
+  const off = { workers_dev: false, preview_urls: false };
+  const switched = [{ ...wrangler, ...off }, { ...wrangler, workers_dev: true, preview_urls: true, env: { ...wrangler.env, production: { name: live, ...off } } }];
+  for (const main of switched) for (const stageStatus of [400, 401, 403, 404]) {
+    const result = await deployPull(t, { main, stageStatus });
+    assert.equal(result.code, 1);
+    assert.deepEqual(result.uploads, []);
+    assert.match(result.lines, /deploy token .* example-web-staging/);
+  }
+  for (const main of [{ ...wrangler, workers_dev: false, preview_urls: true }, { ...wrangler, workers_dev: true, preview_urls: false }]) assert.deepEqual((await deployPull(t, { main, stageStatus: 403 })).uploads, [`preview ${live}`]);
+  // main itself goes on.
+  assert.equal((await deployPull(t, { production: true, main: switched[0], stageStatus: 403 })).code, undefined);
 });
 
 test('CLI builds for staging only when there is a place for it', async t => {
@@ -136,12 +168,23 @@ test('CLI builds for staging only when there is a place for it', async t => {
     assert.equal(result.code, undefined, result.lines);
     assert.equal(result.output, 'skip=true\n', JSON.stringify(options));
   }
-  assert.equal((await choose({ stageStatus: 500 })).code, 1);
+  // No clear answer: the run fails, and says so on main only for a site that has staging.
+  for (const [options, quiet] of [[{}, true], [{ workflow: on }, false], [{ main: { ...wrangler, workers_dev: false, preview_urls: false } }, false]]) {
+    const unclear = await choose({ ...options, stageStatus: 500 });
+    assert.equal(unclear.code, 1);
+    assert.equal(unclear.output, quiet ? 'quiet=true\n' : '', JSON.stringify(options));
+  }
+  // What main names goes into a path only if it can be a Worker and an account.
+  for (const change of [{ name: '../../x' }, { name: 'a/b' }, { name: undefined }, { account_id: '../x' }]) {
+    const { asked, respond } = answers({ main: { ...wrangler, ...change } });
+    assert.equal((await cli(t, 'choose-staging', { PAYLOAD_JSON }, respond)).code, 1, JSON.stringify(change));
+    assert.equal(asked.some(path => path.startsWith('api.cloudflare.com')), false);
+  }
 });
 
 test('CLI cleanup looks at both Workers when there are two', async t => {
   const env = { PAYLOAD_JSON: JSON.stringify({ ...prPayload, pr_action: 'closed' }), APP_SLUG: 'example-app', RUN_URL: 'https://ci.lascade.com/?repo=actions&run=1&attempt=1', WRANGLER_BIN: '/none' };
-  for (const [stageStatus, workers] of [[200, [stage, live]], [404, [live]], [403, [live]]]) {
+  for (const [stageStatus, workers] of [[200, [stage, live]], [404, [live]], [403, [live]], [401, [live]]]) {
     const { asked, respond } = answers({ stageStatus });
     const closed = url => {
       const path = url.pathname;
@@ -174,6 +217,16 @@ test('a refresh with nowhere to go ends before Infisical, the build and any stat
   for (const step of after.filter(found => /cli\.mjs/.test(found) && !/failure\(\)/.test(found))) assert.match(step, /if: \$\{\{ steps\.choose\.outputs\.skip != 'true' \}\}/, step);
   assert.match(build[0], /if: \$\{\{ [^\n]*needs\.prepare\.outputs\.staging_skip != 'true' \}\}/);
   assert.match(deploy[0], /if: \$\{\{ always\(\)[^\n]*needs\.prepare\.outputs\.staging_skip != 'true' \}\}/);
+});
+
+test('a failed first job puts no status on a site that never had staging', () => {
+  const step = jobs().prepare.find(found => found.startsWith('name: Report a shared staging preparation failure'));
+  assert.match(step, /if: \$\{\{ failure\(\) && [^\n]* && steps\.choose\.outputs\.quiet != 'true' \}\}/);
+});
+
+test('a refresh that could not be asked for does not fail the caller\'s production deploy', () => {
+  const step = read('.github/workflows/vinext-deploy-trigger.yml').split(/^ {6}- name: /m).at(-1);
+  assert.match(step, /continue-on-error: \$\{\{ github\.event_name != 'pull_request' \}\}\n/);
 });
 
 test('every site asks for a refresh when main moves or a pull request closes unmerged', () => {

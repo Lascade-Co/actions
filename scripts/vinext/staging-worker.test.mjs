@@ -1,7 +1,7 @@
 // The staging Worker's name, whether a site has one, and the config it gets.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hasStagingWorker, shownOnStaging, stagingConfig, stagingWorkerName } from './staging-worker.mjs';
+import { hasStagingWorker, provenStagingWorker, shownOnStaging, stagingConfig, stagingWorkerName } from './staging-worker.mjs';
 
 const account = 'b'.repeat(32);
 const live = 'example-web';
@@ -39,19 +39,90 @@ test('the staging Worker has the live one\'s name and -staging', () => {
   assert.equal(stagingWorkerName(live), 'example-web-staging');
 });
 
-test('200 means there is a staging Worker, 403 and 404 that there is none', async () => {
+const site = { repo: plan.repo, account_id: account, worker: live };
+const serving = { deployments: [{ versions: [{ version_id: 'v1', percentage: 100 }] }] };
+// Answers with each of `results` in turn, the last one again and again: a status that
+// fails, an error, or a result.
+function answers(...results) {
   const asked = [];
-  const answer = status => async path => {
-    asked.push(path);
-    if (status === 200) return { deployments: [] };
-    throw new Error(`API request failed (${status}) at ${path}`);
+  const cloudflare = async path => {
+    const result = results[Math.min(asked.push(path), results.length) - 1];
+    if (typeof result === 'number') throw new Error(`API request failed (${result}) at ${path}`);
+    if (result instanceof Error) throw result;
+    return result;
   };
-  assert.equal(await hasStagingWorker({ account_id: account, worker: live }, answer(200)), true);
-  for (const status of [403, 404]) assert.equal(await hasStagingWorker({ account_id: account, worker: live }, answer(status)), false);
-  for (const status of [400, 401, 429, 500, 503]) await assert.rejects(hasStagingWorker({ account_id: account, worker: live }, answer(status)), new RegExp(`\\(${status}\\)`));
-  assert.deepEqual([...new Set(asked)], [`/accounts/${account}/workers/scripts/example-web-staging/deployments`]);
+  return { asked, cloudflare };
+}
+const pauses = () => { const waited = []; return { waited, pause: async ms => { waited.push(ms); } }; };
+
+test('a served version means there is a staging Worker, a refusal that there is none', async () => {
+  const there = answers(serving);
+  assert.equal(await hasStagingWorker(site, there.cloudflare), true);
+  assert.deepEqual(there.asked, [`/accounts/${account}/workers/scripts/example-web-staging/deployments`]);
+  for (const status of [400, 401, 403, 404]) {
+    const none = answers(status), { waited, pause } = pauses();
+    assert.equal(await hasStagingWorker(site, none.cloudflare, { pause }), false);
+    assert.deepEqual([none.asked.length, waited], [1, []], 'asked once');
+  }
   // A name Cloudflare could not hold belongs to no Worker.
-  assert.equal(await hasStagingWorker({ account_id: account, worker: 'a'.repeat(56) }, async () => assert.fail('no request')), false);
+  assert.equal(await hasStagingWorker({ ...site, worker: 'a'.repeat(56) }, async () => assert.fail('no request')), false);
+});
+
+const network = new TypeError('fetch failed');
+const oddAnswers = [undefined, null, {}, [], { deployments: null }, { deployments: {} }, { deployments: [] }, { deployments: [{}] }, { deployments: [{ versions: [] }] }];
+
+test('an answer that proves nothing is not taken for a staging Worker', async () => {
+  for (const odd of oddAnswers) await assert.rejects(hasStagingWorker(site, answers(odd).cloudflare), /unexpected answer/, JSON.stringify(odd));
+});
+
+test('only an error that may pass is asked again, a few times', async () => {
+  for (const failure of [429, 500, 503, network, Object.assign(new Error('timed out'), { name: 'TimeoutError' })]) {
+    const { waited, pause } = pauses();
+    const passing = answers(failure, failure, serving);
+    assert.equal(await hasStagingWorker(site, passing.cloudflare, { pause }), true);
+    assert.equal(waited.length, 2);
+    const lasting = answers(failure);
+    await assert.rejects(hasStagingWorker(site, lasting.cloudflare, { pause }));
+    assert.equal(lasting.asked.length, 3);
+  }
+  for (const failure of [409, 422, new SyntaxError('not JSON')]) {
+    const once = answers(failure);
+    await assert.rejects(hasStagingWorker(site, once.cloudflare, pauses()));
+    assert.equal(once.asked.length, 1, String(failure));
+  }
+});
+
+test('a production deploy takes only a proven staging Worker, and never fails for want of an answer', async () => {
+  const lines = [], log = line => lines.push(line);
+  const prove = (cloudflare, options) => provenStagingWorker(site, cloudflare, { pause: async () => {}, log, ...options });
+  assert.equal(await prove(worker([[`${plan.repo}#7@${sha}`, 'run-50-abc']])), true);
+  assert.equal(await prove(worker([[]])), true, 'the placeholder');
+  assert.deepEqual(lines, []);
+  const unproven = {
+    ...Object.fromEntries([400, 401, 403, 404, 409, 429, 500, 503].map(status => [status, answers(status).cloudflare])),
+    network: answers(network).cloudflare, 'not JSON': answers(new SyntaxError('x')).cloudflare,
+    'another repo\'s': worker([[`Lascade-Co/another@${sha} (main)`, 'main-abc']]), 'nobody\'s': worker([[]], [{ type: 'kv_namespace', name: 'KV' }]),
+    ...Object.fromEntries(oddAnswers.map((odd, index) => [`odd ${index}`, answers(odd).cloudflare])),
+  };
+  for (const [name, cloudflare] of Object.entries(unproven)) {
+    lines.length = 0;
+    assert.equal(await prove(cloudflare), false, name);
+    assert.equal(lines.length, 1, name);
+    assert.match(lines[0], /keeps the addresses wrangler\.jsonc gives it/, name);
+  }
+});
+
+test('a production deploy does not wait long for the answer', async () => {
+  const started = Date.now();
+  const lines = [];
+  assert.equal(await provenStagingWorker(site, () => new Promise(() => {}), { limit: 40, log: line => lines.push(line) }), false);
+  assert.ok(Date.now() - started < 2000);
+  assert.match(lines[0], /no answer in time/);
+  // Nothing is asked once the time is up.
+  let asked = 0;
+  await provenStagingWorker(site, async () => { asked++; throw network; }, { limit: 20, log() {}, pause: () => new Promise(resolve => setTimeout(resolve, 60)) });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(asked, 1);
 });
 
 test('staging values stand at the top level and under previews', () => {
@@ -92,6 +163,8 @@ test('a Workflow or a Durable Object class of its own is refused', () => {
   const config = previews => ({ ...built(), previews });
   assert.throws(() => stagingConfig(config({ workflows: [{ binding: 'FLOW', name: 'staging-flow', class_name: 'Flow' }] }), plan), /Workflow/);
   assert.throws(() => stagingConfig(config({ durable_objects: { bindings: [{ name: 'ROOM', class_name: 'Room' }] } }), plan), /Durable Object/);
+  // Naming this site's own Worker is the same thing.
+  for (const script_name of [live, stagingWorkerName(live)]) assert.throws(() => stagingConfig(config({ durable_objects: { bindings: [{ name: 'ROOM', class_name: 'Room', script_name }] } }), plan), /Durable Object/, script_name);
   const elsewhere = { bindings: [{ name: 'ROOM', class_name: 'Room', script_name: 'staging-rooms' }] };
   assert.deepEqual(stagingConfig(config({ durable_objects: elsewhere }), plan).durable_objects, elsewhere);
   assert.deepEqual(stagingConfig(config({ workflows: [] }), plan).previews, {});

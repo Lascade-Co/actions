@@ -42,7 +42,7 @@ const token = { STAGING_ACCESS_CLIENT_ID: 'access-id', STAGING_ACCESS_CLIENT_SEC
 
 // One account: the live Worker and its staging Worker, with versions (newest
 // first) and Previews. `calls` are the Wrangler commands that ran, in order.
-function world(t, { shown, secrets = ['APP_SECRET'], pulls = [pull(42)], head = mainSha, urls, schedules = [], main = wrangler(), on = () => {} } = {}) {
+function world(t, { shown, secrets = ['APP_SECRET'], pulls = [pull(42)], head = mainSha, urls, schedules = [], queues = [], main = wrangler(), on = () => {} } = {}) {
   let clock = 1e12, serial = 0;
   const version = (message, tag, names, extra = {}) => ({
     id: `v${++serial}`, metadata: { created_on: new Date(clock += 1000).toISOString() },
@@ -61,6 +61,7 @@ function world(t, { shown, secrets = ['APP_SECRET'], pulls = [pull(42)], head = 
   const missing = path => { throw new Error(`API request failed (404) at ${path}`); };
   state.cloudflare = async path => {
     on({ path, state });
+    if (path.includes('/queues?')) return typeof queues === 'number' ? Promise.reject(new Error(`API request failed (${queues}) at ${path}`)) : path.endsWith('page=1') ? queues : [];
     const [, worker, rest] = /\/workers\/(?:scripts|workers)\/([a-z0-9-]+)\/(.+)$/.exec(path) ?? assert.fail(path);
     const found = workers[worker] ?? missing(path);
     if (rest === 'deployments') return { deployments: [{ versions: [{ version_id: found.versions[0].id, percentage: 100 }] }] };
@@ -258,6 +259,53 @@ test('a schedule on the staging Worker stops the deploy to it', async t => {
   assert.equal((await run(state, forPull())).staging_state, 'failed');
   assert.match(errors.join('\n'), /schedule/);
   assert.deepEqual(state.calls, [`preview pr-42 to ${stage}`]);
+});
+
+test('a queue consumer on the staging Worker stops the deploy to it', async t => {
+  const errors = quiet(t);
+  for (const key of ['script', 'script_name', 'service']) {
+    const state = world(t, { queues: [{ queue_name: 'a', consumers: [{ [key]: live }] }, { queue_name: 'b', consumers: [{ type: 'worker', [key]: stage }] }] });
+    assert.equal((await run(state, forPull())).staging_state, 'failed', key);
+    assert.match(errors.at(-1), /consumes the queue b/);
+    assert.deepEqual(state.calls, [`preview pr-42 to ${stage}`]);
+  }
+  const other = world(t, { queues: [{ queue_name: 'a', consumers: [{ script: live }] }, { queue_name: 'c' }] });
+  assert.equal((await run(other, forPull())).staging_state, 'deployed');
+  // The token need not reach queues; anything else unclear stops it.
+  const lines = [];
+  t.mock.method(console, 'log', line => lines.push(line));
+  assert.equal((await run(world(t, { queues: 403 }), forPull())).staging_state, 'deployed');
+  assert.match(lines.join('\n'), /could not look for queue consumers/);
+  assert.equal((await run(world(t, { queues: 500 }), forPull())).staging_state, 'failed');
+});
+
+test('staging counts as updated only when the new version serves alone, with its secrets', async t => {
+  const errors = quiet(t);
+  const twist = change => world(t, { on: ({ command, state }) => { if (command?.[0] === 'deploy') change(state.workers[stage].versions[0], state); } });
+  const lacking = twist(version => { version.resources.bindings = []; });
+  assert.equal((await run(lacking, forPull())).staging_state, 'failed');
+  assert.match(errors.at(-1), /missing a required runtime secret/);
+  // Cloudflare may list it a little later.
+  for (const [late, expected] of [[3, 'deployed'], [99, 'failed']]) {
+    const state = world(t);
+    const { cloudflare } = state;
+    let reads = 0;
+    state.cloudflare = async path => {
+      const deployed = state.calls.includes(`deploy to ${stage}`);
+      if (!deployed || !path.includes(`/scripts/${stage}/`)) return cloudflare(path);
+      if (path.endsWith('/deployments') && ++reads < late) return { deployments: [{ versions: [{ version_id: state.workers[stage].versions[1].id, percentage: 100 }] }] };
+      return cloudflare(path);
+    };
+    assert.equal((await run(state, forPull())).staging_state, expected, String(late));
+  }
+  const split = world(t), original = split.cloudflare;
+  split.cloudflare = async path => {
+    const answer = await original(path);
+    if (split.calls.includes(`deploy to ${stage}`) && path.endsWith(`/scripts/${stage}/deployments`)) answer.deployments[0].versions[0].percentage = 50;
+    return answer;
+  };
+  assert.equal((await run(split, forPull())).staging_state, 'failed');
+  assert.match(errors.at(-1), /does not serve what was just uploaded/);
 });
 
 test('a change of the live Worker fails the run', async t => {

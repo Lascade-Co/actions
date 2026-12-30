@@ -313,7 +313,7 @@ async function cli(t, command, env, respond) {
 
 test('CLI chooses main or the next pull request, and later jobs refuse to go without that choice', async t => {
   const respond = pulls => url => url.pathname.endsWith('/pulls') ? pulls : url.pathname.endsWith('/statuses') ? [{ context: 'vinext/preview', state: 'success' }] : url.pathname.endsWith('/commits/main') ? { sha: mainSha } : url.pathname.endsWith('/contents/wrangler.jsonc') ? file(JSON.stringify(wrangler))
-    : url.hostname === 'api.cloudflare.com' ? { result: { deployments: [] } } : assert.fail(String(url));
+    : url.hostname === 'api.cloudflare.com' ? { result: { deployments: [{ versions: [{ version_id: 'v', percentage: 100 }] }] } } : assert.fail(String(url));
   const PAYLOAD_JSON = JSON.stringify(refresh), CLOUDFLARE_API_TOKEN = 'c';
   assert.equal((await cli(t, 'choose-staging', { PAYLOAD_JSON, CLOUDFLARE_API_TOKEN }, respond([]))).output, `choice=0-${mainSha}\n`);
   assert.equal((await cli(t, 'choose-staging', { PAYLOAD_JSON, CLOUDFLARE_API_TOKEN }, respond([pull(42)]))).output, `choice=42-${sha}\n`);
@@ -396,7 +396,7 @@ test('a refresh may read pull requests in every job that asks about them, and re
     assert.match(permission, /client_payload\.staging\)? && 'read' \|\| ''/, name);
   }
   const step = runner.split(/^ {6}- /m).find(found => found.startsWith('name: Report a shared staging preparation failure'));
-  assert.match(step, /if: \$\{\{ failure\(\) && github\.event\.client_payload\.staging && !github\.event\.client_payload\.pr_number && steps\.status-token\.outcome == 'success' \}\}/);
+  assert.match(step, /if: \$\{\{ failure\(\) && github\.event\.client_payload\.staging && !github\.event\.client_payload\.pr_number && steps\.status-token\.outcome == 'success' && steps\.choose\.outputs\.quiet != 'true' \}\}/);
   assert.match(step, /STATUS_STATE: failure\n[^]*cli\.mjs status\n/);
 });
 

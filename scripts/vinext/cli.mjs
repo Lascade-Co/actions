@@ -6,7 +6,7 @@ import { build } from './build.mjs';
 import { assertAppSlug, deletePreview, deploy, request, isCurrent, previewCommentBody, stagingOnMain, upsertPreviewComment } from './deploy.mjs';
 import { exportSecrets, loadSecrets } from './secrets.mjs';
 import { nextDeployedPull } from './shared-preview.mjs';
-import { deletePreviews, deployThroughStaging, hasStagingWorker } from './staging-worker.mjs';
+import { deletePreviews, deployThroughStaging, hasStagingWorker, provenStagingWorker, stagingWorkerName } from './staging-worker.mjs';
 
 function output(name, value) {
   assert(!/[\r\n]/.test(String(value)), 'Workflow outputs must be single-line values');
@@ -40,6 +40,13 @@ const withChoice = payload => dispatchTarget(payload) === 'shared' ? applyStagin
 const github = (path, options) => request(`https://api.github.com${path}`, env.GH_TOKEN, options);
 const cloudflare = async path => (await request(`https://api.cloudflare.com/client/v4${path}`, env.CLOUDFLARE_API_TOKEN)).result;
 
+// Whether to say on main that staging failed: only for a site that has it, as far as
+// main tells.
+async function hasStaging(repo) {
+  try { return (await siteOnMain(repo, github))?.addresses_off || await stagingOnMain(repo, github); }
+  catch { return false; }
+}
+
 // Why a refresh of staging has nowhere to go, if so. Every site asks for one when
 // main moves, whether or not it has a staging Worker.
 async function noPlaceForStaging(repo) {
@@ -60,7 +67,12 @@ try {
     const payload = JSON.parse(env.PAYLOAD_JSON);
     assert(dispatchTarget(payload) === 'shared', 'Only the shared staging Preview has a choice to make');
     assert(env.CLOUDFLARE_API_TOKEN && env.GH_TOKEN, 'Missing deployment credentials');
-    const reason = await noPlaceForStaging(payload.repo);
+    let reason;
+    try { reason = await noPlaceForStaging(payload.repo); }
+    catch (error) {
+      if (!await hasStaging(payload.repo)) output('quiet', 'true');
+      throw error;
+    }
     if (reason) {
       output('skip', 'true');
       console.log(`Nothing to do for staging: ${reason}.`);
@@ -136,8 +148,18 @@ try {
       // never run in the production step, nor a production plan in the PR step.
       assert(typeof env.DEPLOY_TARGETS === 'string' && env.DEPLOY_TARGETS.split(',').includes(plan.target), `Target ${plan.target} is not allowed in this deploy step`);
       assert(env.CLOUDFLARE_API_TOKEN && env.GH_TOKEN, 'Missing deployment credentials');
-      const stagingWorker = await hasStagingWorker({ account_id: plan.project.account_id, worker: plan.project.worker_name }, cloudflare);
-      if (!stagingWorker) console.log('This site has no staging Worker, or the deploy token cannot reach it: it keeps the addresses it has.');
+      const site = { repo: plan.repo, account_id: plan.project.account_id, worker: plan.project.worker_name };
+      let stagingWorker;
+      if (plan.target === 'production') stagingWorker = await provenStagingWorker(site, cloudflare);
+      else {
+        stagingWorker = await hasStagingWorker(site, cloudflare);
+        if (!stagingWorker) {
+          // With its addresses off on main, the live Worker is no place for a Preview.
+          const off = plan.project.preview_mode === 'native' && (await siteOnMain(plan.repo, github))?.addresses_off;
+          assert(!off, `The deploy token cannot reach ${stagingWorkerName(site.worker)}, or there is no such Worker, and wrangler.jsonc on main has the live Worker's own addresses off. Add ${stagingWorkerName(site.worker)} to the deploy token, then run this again`);
+          console.log('This site has no staging Worker, or the deploy token cannot reach it: it keeps the addresses it has.');
+        }
+      }
       const result = await deploy(plan, { bundleRoot: env.BUNDLE_ROOT, envFile: env.INFISICAL_ENV_FILE, wranglerBin: env.WRANGLER_BIN, github, cloudflare, runId: Number(env.RUN_ID), ...(stagingWorker ? { stagingDeploy: deployThroughStaging } : {}) });
       for (const [key, value] of Object.entries(result)) output(key, value);
       if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Vinext ${result.state}\n\n${plan.repo} · ${targetLabel(plan)}\n\n${plan.target === 'shared' ? stagingResult(plan, result) : result.state === 'superseded' ? 'A newer source commit superseded this request.' : plan.target === 'pr' ? `Wrangler deployed the ${result.preview_name} PR Preview at ${result.preview_url} and the production deployment stayed unchanged.${result.staging_state ? ` ${stagingResult({ shown_pr: plan.pr_number }, { ...result, state: result.staging_state, shown: result.staging_shown })}` : ''}` : plan.target === 'staging' && plan.project.preview_mode === 'native' ? `Wrangler deployed the ${result.preview_name} Worker Preview and the production deployment stayed unchanged.` : plan.target === 'staging' ? 'Cloudflare confirmed the preview version and dev alias.' : 'Cloudflare confirmed the active deployment.'}\n`);
