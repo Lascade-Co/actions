@@ -6,9 +6,9 @@ const isStaging = url => url.protocol === 'https:' && stagingHost.test(url.hostn
 const redirectStatuses = [301, 302, 303, 307, 308];
 const maxRedirects = 20;
 
-function signedIn(request, url, credentials) {
+function signedIn(request, url, credentials, wanted) {
   const headers = new Headers(request.headers);
-  if (isStaging(url)) {
+  if (wanted(url)) {
     const { id, secret } = credentials();
     headers.set('CF-Access-Client-Id', id);
     headers.set('CF-Access-Client-Secret', secret);
@@ -28,17 +28,18 @@ function redirected(request, replay, status, from, to) {
   return new Request(to, { method: becomesGet ? 'GET' : request.method, headers, signal: request.signal, ...(body ? { body, duplex: 'half' } : {}) });
 }
 
-export function createStagingFetch(original, credentials) {
+// `wanted` says which addresses get the credentials. Each redirect is judged anew.
+export function createStagingFetch(original, credentials, wanted = isStaging) {
   return async function fetch(input, init) {
     // Decided from the URL alone: building a Request could consume a body.
     const target = input instanceof Request ? input.url : String(input);
-    if (!URL.canParse(target) || !isStaging(new URL(target))) return original(input, init);
+    if (!URL.canParse(target) || !wanted(new URL(target))) return original(input, init);
     let request = new Request(input, init);
     const mode = request.redirect;
     for (let redirects = 0; redirects <= maxRedirects; redirects++) {
       const url = new URL(request.url);
       const replay = mode === 'follow' && request.body ? request.clone() : undefined;
-      const response = await original(signedIn(request, url, credentials));
+      const response = await original(signedIn(request, url, credentials, wanted));
       const location = response.headers.get('location');
       const isRedirect = redirectStatuses.includes(response.status) && location !== null;
       if (!isRedirect || mode === 'manual') {
@@ -51,4 +52,23 @@ export function createStagingFetch(original, credentials) {
     }
     throw new TypeError('Too many redirects');
   };
+}
+
+// The exact host names of the list, or undefined if any of it is not one.
+function hostsOf(text) {
+  let hosts;
+  try { hosts = JSON.parse(text); } catch { return undefined; }
+  const isHost = host => typeof host === 'string' && URL.canParse(`https://${host}`) && new URL(`https://${host}`).host === host;
+  return Array.isArray(hosts) && hosts.length > 0 && hosts.every(isHost) ? new Set(hosts) : undefined;
+}
+
+// A staging Worker's own key: only for https and the hosts of its list. Without a
+// usable key, fetch stays as it is and the log says so.
+export function withStagingKey(original, { STAGING_KEY_ID: id, STAGING_KEY_SECRET: secret, STAGING_KEY_HOSTS: list }, log = console.error) {
+  const hosts = hostsOf(list);
+  if (!id || !secret || !hosts) {
+    log(`No staging key is used: ${!id || !secret ? 'STAGING_KEY_ID or STAGING_KEY_SECRET is missing' : 'STAGING_KEY_HOSTS is not a list of host names, or it is empty'}`);
+    return original;
+  }
+  return createStagingFetch(original, () => ({ id, secret }), url => url.protocol === 'https:' && hosts.has(url.host));
 }
