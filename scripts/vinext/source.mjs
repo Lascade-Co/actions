@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { assert, validateStaticWorkerSource, behaviorKeys, bindingKeys, dispatchRoute, dispatchTarget, nonemptyValues, sameBehaviorValue, sourceEnvironment, validateDispatch, validateRateLimits, validateWorkerBehavior } from './config.mjs';
+import { assert, validateStaticWorkerSource, behaviorKeys, bindingKeys, dispatchRoute, dispatchTarget, nonemptyValues, previewSettings, sameBehaviorValue, sourceEnvironment, validateDispatch, validateRateLimits, validateWorkerBehavior, warnDroppedSettings } from './config.mjs';
 import { workflowOnMain } from './shared-preview.mjs';
 
 const noPlainVars = source => source.vars === undefined || (source.vars && typeof source.vars === 'object' && !Array.isArray(source.vars) && Object.keys(source.vars).length === 0);
@@ -84,6 +84,8 @@ export async function fetchSourceFiles(payload, github) {
 export function projectFromSource(payload, { pkg, wrangler, submodule_repos }, values) {
   validateDispatch(payload);
   assert(pkg && typeof pkg === 'object' && wrangler && typeof wrangler === 'object', 'Missing source package or Wrangler configuration');
+  const omitted_settings = warnDroppedSettings(wrangler);
+  wrangler = { ...wrangler, previews: previewSettings(wrangler.previews) };
   const manager = /^((?:pnpm|npm|yarn))@[0-9]+\.[0-9]+\.[0-9]+(?:\+sha[0-9]+\.[a-f0-9]+)?$/.exec(pkg.packageManager ?? '')?.[1];
   assert(manager, 'Pin packageManager in source package.json');
   const wranglerVersion = pkg.devDependencies?.wrangler ?? pkg.dependencies?.wrangler;
@@ -145,6 +147,7 @@ export function projectFromSource(payload, { pkg, wrangler, submodule_repos }, v
     package_manager: manager, wrangler_version: wranglerVersion,
     working_directory: '.', bundle_directory: 'dist', generated_config: 'dist/server/wrangler.json',
     build_script: 'build:vinext', check_scripts: ['check:deploy'], submodule_repos,
+    ...(omitted_settings.length ? { omitted_settings } : {}),
     build_variables: build, runtime_secrets: runtime,
     preview_mode: nativePreview ? 'native' : 'alias', preview_name: nativePreview ? target === 'pr' ? `pr-${payload.pr_number}` : target === 'shared' ? 'staging' : 'stg' : undefined,
     preview_config: nativePreview ? wrangler.previews : undefined,

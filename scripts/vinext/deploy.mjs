@@ -3,7 +3,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { assert, staticWorkerName } from './config.mjs';
+import { assert, staticWorkerName, warnDroppedVars } from './config.mjs';
 import { deployStaticWorker, validateStaticWorker } from './static-worker.mjs';
 import { readSecrets, selectValues, validateBundle, validateD1Migrations, run } from './build.mjs';
 import { assertBaseWorker, assertGrantedByMain } from './source.mjs';
@@ -153,7 +153,19 @@ export async function activeOrUndefined(cloudflare, workerPath) {
   }
 }
 
-export async function deployNative(plan, { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId, previewUrl }) {
+async function checkVersions(plan, cloudflare, workerPath, latest, before, vars) {
+  const active = new Set(before.versions.map(version => version.version_id));
+  const liveBindings = [];
+  for (const id of new Set([latest.id, ...active])) {
+    const version = await cloudflare(`${workerPath}/versions/${id}`);
+    const bindings = version.resources?.bindings;
+    assertSecretBindings(bindings, plan.project.runtime_secrets);
+    if (active.has(id)) liveBindings.push(...bindings);
+  }
+  if (plan.target === 'production') warnDroppedVars(liveBindings, vars);
+}
+
+export async function deployNative(plan, { config, configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId, previewUrl }) {
   // Staging (stg), PR and shared Previews never change the active production deployment.
   const nativePreview = ['staging', 'pr', 'shared'].includes(plan.target);
   const workerPath = `/accounts/${plan.project.account_id}/workers/scripts/${plan.project.worker_name}`;
@@ -162,10 +174,7 @@ export async function deployNative(plan, { configPath, secrets, previewSecrets, 
     const versions = await listVersions(cloudflare, workerPath);
     const latest = newest(versions);
     assert(latest, 'Existing Worker has no version history');
-    for (const id of new Set([latest.id, ...before.versions.map(version => version.version_id)])) {
-      const version = await cloudflare(`${workerPath}/versions/${id}`);
-      assertSecretBindings(version.resources?.bindings, plan.project.runtime_secrets);
-    }
+    await checkVersions(plan, cloudflare, workerPath, latest, before, config.vars);
   }
   const directory = mkdtempSync(join(tmpdir(), 'vinext-secrets-'));
   try {
@@ -296,8 +305,8 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
   // An unmerged PR's SQL never runs; prepare already refuses PR plans with migrations.
   const migrated = plan.target === 'staging' && applyD1Migrations(plan, { bundleRoot, wranglerBin, env, execute });
   if (migrated && !await isCurrent(plan, github)) return { state: 'superseded' };
-  const native = { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId };
-  if (stagingDeploy && plan.target !== 'production' && plan.project.preview_mode === 'native') return stagingDeploy(plan, { ...native, config });
+  const native = { config, configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId };
+  if (stagingDeploy && plan.target !== 'production' && plan.project.preview_mode === 'native') return stagingDeploy(plan, native);
   if (plan.target === 'shared') {
     const result = await deployShared(plan, native);
     // For main a newer push asks again. Nothing does for a pull request, and a
@@ -329,10 +338,7 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
   const latest = newest(versions);
   assert(latest, 'Initialize the Worker once before enabling central deployments');
   const priorPreview = newest(versions, 'dev');
-  for (const id of new Set([latest.id, ...before.versions.map(v => v.version_id)])) {
-    const version = await cloudflare(`${workerPath}/versions/${id}`);
-    assertSecretBindings(version.resources?.bindings, plan.project.runtime_secrets);
-  }
+  await checkVersions(plan, cloudflare, workerPath, latest, before, config.vars);
   const directory = mkdtempSync(join(tmpdir(), 'vinext-secrets-'));
   try {
     const secretsPath = join(directory, 'secrets.json');

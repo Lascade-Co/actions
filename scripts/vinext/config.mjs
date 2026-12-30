@@ -249,10 +249,38 @@ function deploymentBindings(bindings) {
   }) };
 }
 
+// The source and build are read in separate jobs. Carry only the names already
+// reported, so a setting copied into the build produces a single warning.
+const omittedSettings = ['triggers', 'upload_source_maps'];
+export function warnDroppedSettings(config, reported = []) {
+  const settings = [config, config.previews, config.env?.production, config.env?.staging];
+  const found = omittedSettings.filter(key => settings.some(level => Object.hasOwn(level ?? {}, key)));
+  for (const key of found) {
+    if (!reported.includes(key)) console.warn(`Omitting ${key} from the Worker configuration`);
+  }
+  return found;
+}
+
+export function previewSettings(previews) {
+  if (!plainObject(previews)) return previews;
+  return Object.fromEntries(Object.entries(previews).filter(([key]) => !omittedSettings.includes(key)));
+}
+
+export function warnDroppedVars(bindings, vars = {}) {
+  const reported = new Set();
+  for (const { type, name } of bindings) {
+    if (!['plain_text', 'json'].includes(type) || typeof name !== 'string' || Object.hasOwn(vars ?? {}, name) || reported.has(name)) continue;
+    reported.add(name);
+    console.warn(`Omitting live Worker variable ${JSON.stringify(name)} from the new configuration`);
+  }
+}
+
 // Only deployment data crosses the build/deploy boundary. Never run build hooks
 // or use local files referenced by a caller-controlled Wrangler configuration.
 export function sanitizeConfig(config, plan) {
   const p = plan.project;
+  warnDroppedSettings(config, p.omitted_settings);
+  config = { ...config, previews: previewSettings(config.previews) };
   assert(config.name === p.worker_name && config.account_id === p.account_id, 'Built account or Worker differs from registered destination');
   assert(config.targetEnvironment === undefined || config.targetEnvironment === sourceEnvironment(plan.target), 'Wrong build target');
   for (const key of ['build', 'alias', 'env', 'migrations', 'unsafe', 'containers']) assert(empty(config[key]), `Unsupported generated config: ${key}`);
