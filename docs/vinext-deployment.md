@@ -173,7 +173,7 @@ The addresses open only on a device with our WARP. A new address may need some m
 for its certificate; the pull request comment says so, and the run does not wait.
 
 **Switching over.** Open pull requests move with their next run. Previews from before
-stay on the live Worker, without an address once `main` has deployed. Closing a pull
+stay on the live Worker, without a `workers.dev` address once `main` has deployed. Closing a pull
 request deletes its `pr-<N>` on both Workers. Delete the others by hand:
 
 ```sh
