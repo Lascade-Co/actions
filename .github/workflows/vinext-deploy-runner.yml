@@ -266,7 +266,7 @@ jobs:
       - name: Enable the project's pinned npm or Yarn version
         if: ${{ fromJSON(steps.prepare.outputs.plan).project.package_manager != 'pnpm' }}
         env:
-          PACKAGE_MANAGER: ${{ fromJSON(steps.prepare.outputs.plan).project.package_manager }}
+          PACKAGE_MANAGER: ${{ steps.prepare.outputs.plan && fromJSON(steps.prepare.outputs.plan).project.package_manager }}
         run: |
           npm install --global --no-audit --no-fund corepack@0.36.0
           corepack enable "$PACKAGE_MANAGER"
@@ -306,7 +306,7 @@ jobs:
           compression-level: 0
 
       - name: Remove temporary environment file
-        if: ${{ always() }}
+        if: ${{ always() && env.SEAL_LOG_ARTIFACT != '' }}
         run: rm -f "$GITHUB_WORKSPACE/vinext-build.json"
 
       - name: Upload sealed log
@@ -389,7 +389,7 @@ jobs:
       - name: Install pinned standalone Wrangler
         if: ${{ needs.build.result == 'success' && steps.prepare.outcome == 'success' }}
         env:
-          WRANGLER_VERSION: ${{ fromJSON(steps.prepare.outputs.plan).project.wrangler_version }}
+          WRANGLER_VERSION: ${{ steps.prepare.outputs.plan && fromJSON(steps.prepare.outputs.plan).project.wrangler_version }}
         run: npm install --prefix "$RUNNER_TEMP/vinext-tools" --no-audit --no-fund "wrangler@$WRANGLER_VERSION"
 
       - name: Download deployment bundle
@@ -490,7 +490,7 @@ jobs:
           exit 1
 
       - name: Remove temporary runtime secrets and deployment bundle
-        if: ${{ always() }}
+        if: ${{ always() && env.SEAL_LOG_ARTIFACT != '' }}
         run: |
           rm -f "$GITHUB_WORKSPACE/vinext-runtime.json"
           rm -rf "$GITHUB_WORKSPACE/bundle"
