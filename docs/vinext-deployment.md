@@ -72,7 +72,8 @@ targets:
   Fewer bindings, another order, and settings that bind nothing (`cache`,
   `observability`) are fine.
 - The `project_slug` must be written as `project_slug: <name>` in a workflow file on
-  `main`. This holds for production too.
+  `main`. For production, the request must match main's workflow. If the file
+  calling the Vinext trigger names a project, supply its `project_slug`.
 
 Otherwise the run fails before the build, a pull request's `vinext/preview` status is
 red and the sealed log says what to merge.

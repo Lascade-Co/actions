@@ -127,7 +127,11 @@ test('CLI prepare reads exact source files without contacting Infisical for an o
       assert.equal(url.hostname, 'api.github.com');
       paths.push(url.pathname);
       let value;
-      if (url.pathname.endsWith('/contents/package.json')) { assert.equal(url.searchParams.get('ref'), payload.sha); value = githubFile(fixture.pkg); }
+      if (url.pathname.endsWith('/commits/main')) value = { sha: payload.sha };
+      else if (url.pathname.endsWith('/contents/.github/workflows')) value = ['site.yml', 'service.yaml'].map(name => ({ type: 'file', name }));
+      else if (url.pathname.endsWith('/site.yml')) value = { content: Buffer.from('uses: Lascade-Co/actions/.github/workflows/vinext-deploy-trigger.yml@main').toString('base64') };
+      else if (url.pathname.endsWith('/service.yaml')) value = { content: Buffer.from('project_slug: example-service').toString('base64') };
+      else if (url.pathname.endsWith('/contents/package.json')) { assert.equal(url.searchParams.get('ref'), payload.sha); value = githubFile(fixture.pkg); }
       else if (url.pathname.endsWith('/contents/wrangler.jsonc')) { assert.equal(url.searchParams.get('ref'), payload.sha); value = githubFile(fixture.wrangler); }
       else if (url.pathname.endsWith(`/git/commits/${payload.sha}`)) value = { tree: { sha: 'c'.repeat(40) } };
       else if (url.pathname.endsWith(`/git/trees/${'c'.repeat(40)}`)) value = { tree: [], truncated: false };
@@ -141,7 +145,7 @@ test('CLI prepare reads exact source files without contacting Infisical for an o
     assert.equal(plan.infisical_project_slug, '');
     assert.deepEqual(plan.project.runtime_secrets, []);
     assert.deepEqual(plan.project.build_variables, []);
-    assert.equal(paths.length, 4);
+    assert.equal(paths.length, 8);
   } finally {
     globalThis.fetch = originalFetch;
     process.argv[2] = originalCommand;
