@@ -79,6 +79,8 @@ own deploy, only `previews` values, nothing that starts by itself. A 400, 401, 4
 means today's path, unchanged. A production deploy never depends on the answer. Services with
 `staging: true` use the same file (`stageAnywhere`, `closeAnywhere` in
 `scripts/service-deploy/staging.mjs`). Only `main`'s own deploy writes the live Worker.
+A staging Worker may have its own key, the secrets `STAGING_KEY_{ID,SECRET,HOSTS}` that
+`infra` writes: never delete, send or print them, and never let production depend on them.
 The reusable trigger accepts source pushes and manual `workflow_dispatch`
 runs on `main` or `dev`.
 

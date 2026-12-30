@@ -48,7 +48,8 @@ it already had, and the real upload would then fail.
   `service`, `queue` and so on). One without is refused, as Wrangler could create
   a resource for it. Create buckets and queues first: what Wrangler does with a
   name that does not exist is untested.
-- The Worker already exists, and an admin has added it to the deploy token.
+- The Worker already exists: an admin creates it. The deploy token has the role Workers
+  Admin for the whole account, which deleting a Preview needs, so no Worker is added to it.
 
 A request names only the repo and the commit, plus `project_slug`. Call it with
 [`triggers/service-deploy.yml`](../triggers/service-deploy.yml).
@@ -56,9 +57,9 @@ A request names only the repo and the commit, plus `project_slug`. Call it with
 ## Workers with Workflows
 
 `wrangler deploy` registers each Workflow through the Workflows API, and even
-checks each one there before uploading. The deploy token (Editor on named
-Workers) may not call that API: it answers `10105 not_entitled`, and only
-Workers Scripts Write on every Worker of the account would cover it. So a Worker
+checks each one there before uploading. The deploy token was refused there with
+`10105 not_entitled` while it was Editor on named Workers. Whether Workers Admin for
+the whole account may call that API is untested, so the runner avoids it: a Worker
 whose config has `workflows` is deployed without it:
 
 1. The upload config names no `workflows`. Each entry is written as an
@@ -337,6 +338,10 @@ The commit gets two statuses: `service-deploy/preview` links the first address,
 - **Whether the address is there** is asked until the staging Worker has shown a pull
   request once: a Preview `pr-<N>` with only the placeholder is made, and its address
   read. From then on no pull request goes to the live Worker again.
+- **A key of its own.** `infra` can give the staging Worker a key for the staging sites
+  that let it in. It works [as for sites](vinext-deployment.md#a-key-of-its-own), the
+  entry in front of the built one included. A service without one gets no such entry and
+  no token. The placeholder keeps the key.
 - **When something fails on a close,** both Workers are tried before the error is
   reported. Running the job again finishes what is left.
 

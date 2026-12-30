@@ -5,13 +5,14 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { assert } from '../vinext/config.mjs';
 import { run } from '../vinext/build.mjs';
 import { deletePreview as deletePullPreview } from '../vinext/deploy.mjs';
 import { address, hasStaleSecrets, isOutrun, isShowable, notFound, orNull, previewName, previewPath, pullOf, readPreview, runTag, showablePulls, shownMessage } from '../vinext/shared-preview.mjs';
-import { deployThroughStaging, emptyStaging, hasAddress, hasStagingWorker, shownOnStaging, stagingWorkerName } from '../vinext/staging-worker.mjs';
+import { wrapEntry } from '../vinext/staging-access.mjs';
+import { deployThroughStaging, emptyStaging, hasAddress, hasStagingWorker, shownOnStaging, stagingKey, stagingWorkerName } from '../vinext/staging-worker.mjs';
 import { bindingNames, previewConfig, previewsBeyond, settingsFor, targetsOf } from './contract.mjs';
 import { checkArtifact, checkOwner, currentState, secretTypes } from './deploy.mjs';
 
@@ -216,6 +217,14 @@ async function stagingWorkerOf({ repo, account_id, worker }, { cloudflare, pause
   }
 }
 
+// The upload config. With `key`, the entry that signs in to staging sites goes in front
+// of the built one, as for a site: Wrangler uploads modules beside it only by a rule.
+function signingConfig(wrangler, deployment, required, key, configPath) {
+  const config = { ...previewConfig(wrangler, deployment), secrets: { required } };
+  if (!key) return config;
+  return { ...wrapEntry(configPath, config, { key }), rules: [{ type: 'ESModule', globs: ['staging-access-*.js', basename(config.main)] }] };
+}
+
 // Shows a pull request on the staging Worker: its own Preview, and staging if its
 // run is the newest. As `successor` it only takes the place of one that is gone.
 // `used`: the staging Worker has shown something before, so it has the address.
@@ -226,6 +235,7 @@ async function showOnWorker(plan, wrangler, options, { used, successor = false }
   const current = async () => isShowable(await pullOf(plan.repo, plan.pr_number, github), plan.repo, plan.sha);
   if (!await current()) return { state: 'superseded' };
   const { required, chosen } = await prepareUpload(plan, wrangler, options);
+  const key = await stagingKey({ repo: plan.repo, project: { account_id: plan.account_id, worker_name: info.worker } }, options);
   if (!used && !await hasAddress(info, plan.pr_number, { ...options, execute, env: wranglerEnv(info, env) })) {
     throw Object.assign(new Error(`${stagingWorkerName(info.worker)} does not have the address staging.<domain> with Preview on yet`), { code: 'no-address' });
   }
@@ -237,8 +247,9 @@ async function showOnWorker(plan, wrangler, options, { used, successor = false }
       repo: plan.repo, sha: plan.sha, ...(successor ? { target: 'shared', shown_pr: plan.pr_number } : { target: 'pr', pr_number: plan.pr_number }),
       project: { account_id: plan.account_id, worker_name: info.worker, preview_mode: 'native', preview_name: `pr-${plan.pr_number}`, runtime_secrets: required },
     };
+    const configPath = join(work, 'wrangler.json');
     const result = await deployThroughStaging(view, {
-      config: { ...previewConfig(wrangler, plan.deployments[0]), secrets: { required } }, configPath: join(work, 'wrangler.json'),
+      config: signingConfig(wrangler, plan.deployments[0], required, key, configPath), configPath, key,
       secrets: chosen, previewSecrets: required, env: wranglerEnv(info, env), beforeApp: current, wranglerBin, execute, github, cloudflare, pause, runId, keepDrafts: true,
     });
     assert(isDeepStrictEqual(await productionSnapshot(info, cloudflare), before), 'The upload changed production');

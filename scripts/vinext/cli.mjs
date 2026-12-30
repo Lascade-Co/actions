@@ -6,7 +6,7 @@ import { build } from './build.mjs';
 import { assertAppSlug, deletePreview, deploy, request, isCurrent, previewCommentBody, stagingOnMain, upsertPreviewComment } from './deploy.mjs';
 import { exportSecrets, loadSecrets } from './secrets.mjs';
 import { nextDeployedPull, workflowOnMain } from './shared-preview.mjs';
-import { deletePreviews, deployThroughStaging, hasStagingWorker, provenStagingWorker, stagingWorkerName } from './staging-worker.mjs';
+import { deletePreviews, deployThroughStaging, hasStagingWorker, provenStagingWorker, stagingKey, stagingWorkerName } from './staging-worker.mjs';
 
 function output(name, value) {
   assert(!/[\r\n]/.test(String(value)), 'Workflow outputs must be single-line values');
@@ -55,7 +55,7 @@ async function noPlaceForStaging(repo) {
     if (await stagingOnMain(repo, github)) return undefined;
     // With the live Worker's own addresses off on main, it probably has staging.
     return site?.addresses_off
-      ? `the deploy token could not look at ${stagingWorkerName(site.worker)}, or there is no such Worker. If the site has staging, it may still show a closed pull request or an older main: add ${stagingWorkerName(site.worker)} to the deploy token, then run the workflow by hand on main`
+      ? `there is no Worker ${stagingWorkerName(site.worker)}, or the deploy token could not look at it. Usually its infra file has no hostname or infra has not applied it yet; otherwise the deploy token lost its role Workers Admin. If the site has staging, it may still show a closed pull request or an older main: fix that, then run the workflow by hand on main`
       : 'this site has no staging Worker';
   }
   if (!site.previews) return 'wrangler.jsonc on main has no previews block, which says what staging may use';
@@ -173,11 +173,11 @@ try {
         if (!stagingWorker) {
           // With its addresses off on main, the live Worker is no place for a Preview.
           const off = plan.project.preview_mode === 'native' && (await siteOnMain(plan.repo, github))?.addresses_off;
-          assert(!off, `The deploy token cannot reach ${stagingWorkerName(site.worker)}, or there is no such Worker, and wrangler.jsonc on main has the live Worker's own addresses off. Add ${stagingWorkerName(site.worker)} to the deploy token, then run this again`);
+          assert(!off, `There is no Worker ${stagingWorkerName(site.worker)}, or the deploy token cannot reach it, and wrangler.jsonc on main has the live Worker's own addresses off. Usually its infra file has no hostname or infra has not applied it yet; otherwise the deploy token lost its role Workers Admin. Fix that, then run this again`);
           console.log('This site has no staging Worker, or the deploy token cannot reach it: it keeps the addresses it has.');
         }
       }
-      const result = await deploy(plan, { bundleRoot: env.BUNDLE_ROOT, envFile: env.INFISICAL_ENV_FILE, wranglerBin: env.WRANGLER_BIN, github, cloudflare, runId: Number(env.RUN_ID), ...(stagingWorker ? { stagingDeploy: deployThroughStaging } : {}) });
+      const result = await deploy(plan, { bundleRoot: env.BUNDLE_ROOT, envFile: env.INFISICAL_ENV_FILE, wranglerBin: env.WRANGLER_BIN, github, cloudflare, runId: Number(env.RUN_ID), ...(stagingWorker ? { stagingDeploy: deployThroughStaging, stagingKey } : {}) });
       for (const [key, value] of Object.entries(result)) output(key, value);
       if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Vinext ${result.state}\n\n${plan.repo} · ${targetLabel(plan)}\n\n${plan.target === 'shared' ? stagingResult(plan, result) : result.state === 'superseded' ? 'A newer source commit superseded this request.' : plan.target === 'pr' ? `Wrangler deployed the ${result.preview_name} PR Preview at ${result.preview_url} and the production deployment stayed unchanged.${result.staging_state ? ` ${stagingResult({ shown_pr: plan.pr_number }, { ...result, state: result.staging_state, shown: result.staging_shown })}` : ''}` : plan.target === 'staging' && plan.project.preview_mode === 'native' ? `Wrangler deployed the ${result.preview_name} Worker Preview and the production deployment stayed unchanged.` : plan.target === 'staging' ? 'Cloudflare confirmed the preview version and dev alias.' : 'Cloudflare confirmed the active deployment.'}\n`);
     } else if (command === 'status') {

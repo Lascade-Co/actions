@@ -23,15 +23,19 @@ export function stagingAccess(plan, env) {
 
 // Puts an entry in front of the built one that replaces global fetch before any
 // application module loads. The new files share the built entry's extension, so
-// the bundle's own module rules upload them.
-export function wrapEntry(configPath, config) {
+// the bundle's own module rules upload them. With `key` it signs in with the staging
+// Worker's own key instead of the shared token.
+export function wrapEntry(configPath, config, { key = false } = {}) {
   const directory = join(dirname(configPath), dirname(config.main));
   const extension = extname(config.main);
   const file = name => `staging-access-${name}${extension}`;
   const built = JSON.stringify(`./${basename(config.main)}`).replaceAll('"', "'");
   const files = {
     [file('fetch')]: readFileSync(new URL('./staging-access-fetch.mjs', import.meta.url), 'utf8'),
-    [file('install')]: `import { env } from 'cloudflare:workers';
+    [file('install')]: key ? `import { env } from 'cloudflare:workers';
+import { withStagingKey } from './${file('fetch')}';
+globalThis.fetch = withStagingKey(globalThis.fetch, env);
+` : `import { env } from 'cloudflare:workers';
 import { createStagingFetch } from './${file('fetch')}';
 globalThis.fetch = createStagingFetch(globalThis.fetch, () => ({ id: env.${stagingAccessNames[0]}, secret: env.${stagingAccessNames[1]} }));
 `,

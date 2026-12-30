@@ -147,7 +147,7 @@ test('a superseded commit uploads nothing', async t => {
 
 test('every Worker must exist before anything is uploaded', async t => {
   const { run, uploads } = world(t, { wrangler: several(), workers: { 'example-one': worker() } });
-  await assert.rejects(run(), /example-two.*admin creates it first/s);
+  await assert.rejects(run(), /example-two does not exist: an admin creates it first.*Workers Admin/s);
   assert.equal(uploads.length, 0);
 });
 

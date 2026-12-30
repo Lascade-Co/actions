@@ -22,13 +22,14 @@ const caller = 'jobs:\n  deploy:\n    uses: Lascade-Co/actions/.github/workflows
 const on = `${caller}    with:\n      staging: true\n`;
 
 // GitHub and Cloudflare. `stageStatus` is what a GET of the staging Worker answers.
-function answers({ stageStatus = 200, stageBody, workflow = caller, main = wrangler, pulls = [pull], uploads = () => [] } = {}) {
+function answers({ stageStatus = 200, stageBody, workflow = caller, main = wrangler, pulls = [pull], uploads = () => [], keyBase } = {}) {
   const asked = [];
   const respond = url => {
     const path = url.pathname.replace('/client/v4', '');
     asked.push(`${url.hostname}${path}`);
     if (url.hostname === 'api.cloudflare.com') {
       if (path.endsWith('/queues')) return { success: true, result: [] };
+      if (keyBase !== undefined && path.endsWith(`/workers/workers/${stage}`) && stageStatus === 200) return { success: true, result: { id: 'w', previews_base_config: keyBase } };
       const [, worker, rest] = /\/workers\/(?:scripts|workers)\/([a-z0-9-]+)\/(.+)$/.exec(path) ?? assert.fail(path);
       if (worker === stage && stageStatus !== 200) return new Response('{"success":false}', { status: stageStatus });
       if (worker === stage && stageBody !== undefined) return new Response(stageBody);
@@ -103,8 +104,16 @@ appendFileSync(${JSON.stringify(join(root, 'log'))}, JSON.stringify({ command: a
   return { ...result, uploads: uploads().map(({ command, worker, on: shown }) => `${command} ${worker}${production ? ` ${shown}` : ''}`) };
 }
 
+test('CLI deploy refuses a pull request on a Worker with half a key, and main deploys all the same', async t => {
+  const keyBase = { env: { STAGING_KEY_ID: { type: 'secret_text' } } };
+  const refused = await deployPull(t, { keyBase });
+  assert.deepEqual([refused.code, refused.uploads], [1, []]);
+  assert.match(refused.lines, /staging key of example-web-staging is incomplete.*infra/);
+  assert.deepEqual((await deployPull(t, { production: true })).uploads, [`deploy ${live} false`]);
+});
+
 test('CLI deploy takes the staging Worker when it can be reached, and today\'s path when not', async t => {
-  const there = await deployPull(t, {});
+  const there = await deployPull(t, { keyBase: {} });
   assert.equal(there.code, undefined, there.lines);
   assert.deepEqual(there.uploads, [`preview ${stage}`, `deploy ${stage}`]);
   assert.match(there.output, /^staging_worker=true$/m);
@@ -144,7 +153,7 @@ test('CLI does not put a pull request back on a live Worker whose addresses are 
     const result = await deployPull(t, { main, stageStatus });
     assert.equal(result.code, 1);
     assert.deepEqual(result.uploads, []);
-    assert.match(result.lines, /deploy token .* example-web-staging/);
+    assert.match(result.lines, /no Worker example-web-staging.*infra file has no hostname or infra has not applied it.*Workers Admin/);
   }
   for (const main of [{ ...wrangler, workers_dev: false, preview_urls: true }, { ...wrangler, workers_dev: true, preview_urls: false }]) assert.deepEqual((await deployPull(t, { main, stageStatus: 403 })).uploads, [`preview ${live}`]);
   // main itself goes on.
@@ -171,7 +180,7 @@ test('CLI builds for staging only when there is a place for it', async t => {
   // With the live addresses off on main, a refusal may hide a staging Worker.
   const off = await choose({ stageStatus: 403, main: { ...wrangler, workers_dev: false, preview_urls: false } });
   assert.equal(off.output, 'skip=true\n');
-  assert.match(off.lines, /could not look at example-web-staging.* may still show a closed pull request.*run the workflow by hand on main/s);
+  assert.match(off.lines, /no Worker example-web-staging.*infra file has no hostname.*Workers Admin.* may still show a closed pull request.*run the workflow by hand on main/s);
   assert.doesNotMatch((await choose({ stageStatus: 403 })).lines, /could not look/);
   // No clear answer: the run fails, and says so on main only for a site that has staging.
   for (const [options, quiet] of [[{}, true], [{ workflow: on }, false], [{ main: { ...wrangler, workers_dev: false, preview_urls: false } }, false]]) {

@@ -3,7 +3,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { assert, staticWorkerName, warnDroppedVars } from './config.mjs';
+import { assert, stagingKeyNames, staticWorkerName, warnDroppedVars } from './config.mjs';
 import { deployStaticWorker, validateStaticWorker } from './static-worker.mjs';
 import { readSecrets, selectValues, validateBundle, validateD1Migrations, run } from './build.mjs';
 import { assertBaseWorker, assertGrantedByMain } from './source.mjs';
@@ -113,8 +113,9 @@ export function assertPullRequestPlan(plan) {
     plan.project?.preview_mode === 'native' && plan.project.preview_name === `pr-${plan.pr_number}`, 'Invalid PR Preview plan');
 }
 
-// Explicit per target: only `production` ever runs `wrangler deploy`.
-export function deploymentArgs(plan, configPath, secretsPath, tag) {
+// Explicit per target: only `production` ever runs `wrangler deploy`. A new Preview
+// takes the Worker's Preview base settings only with `baseConfig`.
+export function deploymentArgs(plan, configPath, secretsPath, tag, { baseConfig = false } = {}) {
   let command, label = plan.branch, nativePreview = false, message;
   if (plan.target === 'production') {
     command = ['deploy'];
@@ -139,7 +140,7 @@ export function deploymentArgs(plan, configPath, secretsPath, tag) {
     ...command,
     '--config', configPath, '--secrets-file', secretsPath, '--tag', tag,
     '--message', message ?? `${plan.repo}@${plan.sha} (${label})`,
-    ...(nativePreview ? ['--json', '--ignore-base-config'] : []),
+    ...(nativePreview ? ['--json', ...(baseConfig ? [] : ['--ignore-base-config'])] : []),
   ];
 }
 
@@ -174,7 +175,9 @@ async function checkVersions(plan, cloudflare, workerPath, latest, before, confi
   if (plan.target === 'production') warnDroppedVars(liveBindings, config.vars);
 }
 
-export async function deployNative(plan, { config, configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId, previewUrl }) {
+// `key`: the staging Worker has a key of its own, which a new Preview takes from the
+// Preview base settings.
+export async function deployNative(plan, { config, configPath, secrets, previewSecrets, key = false, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId, previewUrl }) {
   // Staging (stg), PR and shared Previews never change the active production deployment.
   const nativePreview = ['staging', 'pr', 'shared'].includes(plan.target);
   const workerPath = `/accounts/${plan.project.account_id}/workers/scripts/${plan.project.worker_name}`;
@@ -193,7 +196,7 @@ export async function deployNative(plan, { config, configPath, secrets, previewS
     // A PR head branch may be long or contain `/`; the PR number is a safe tag.
     const tag = plan.target === 'shared' ? runTag(runId, randomUUID()) : `${plan.target === 'pr' ? `pr-${plan.pr_number}` : plan.branch}-${randomUUID()}`;
     const childEnv = cloudflareEnvironment(plan, env);
-    const args = deploymentArgs(plan, configPath, secretsPath, tag);
+    const args = deploymentArgs(plan, configPath, secretsPath, tag, { baseConfig: key });
     if (!await beforeApp(childEnv)) return { state: 'superseded' };
     execute(process.execPath, [wranglerBin, ...args], {
       cwd: dirname(configPath), env: childEnv,
@@ -203,15 +206,17 @@ export async function deployNative(plan, { config, configPath, secrets, previewS
     if (nativePreview) {
       const previewPath = `/accounts/${plan.project.account_id}/workers/workers/${plan.project.worker_name}/previews/${encodeURIComponent(plan.project.preview_name)}`;
       let preview, deployment;
-      for (let attempt = 0; attempt < 6; attempt++) {
+      // With a key the Preview is always a new one, whose address may be listed late.
+      const looks = key ? 11 : 6;
+      for (let attempt = 0; attempt < looks; attempt++) {
         try {
           preview = await cloudflare(previewPath);
           deployment = await cloudflare(`${previewPath}/deployments/latest`);
         } catch (error) {
           if (!/^API request failed \(404\)/.test(error.message)) throw error;
         }
-        if (deployment?.annotations?.['workers/tag'] === tag) break;
-        if (attempt < 5) await pause(2000);
+        if (deployment?.annotations?.['workers/tag'] === tag && (!key || !previewUrl || previewUrl(preview?.urls ?? []))) break;
+        if (attempt < looks - 1) await pause(2000);
       }
       assert(preview?.name === plan.project.preview_name && typeof preview.id === 'string' && typeof deployment?.id === 'string', 'Cloudflare returned a different Preview deployment');
       // With `previewUrl` the caller judges the addresses, none at all included.
@@ -221,8 +226,9 @@ export async function deployNative(plan, { config, configPath, secrets, previewS
       assert(bindings && typeof bindings === 'object' && !Array.isArray(bindings), 'Cloudflare returned no Preview bindings');
       const deployed = Object.entries(bindings).filter(([, binding]) => binding?.type === 'secret_text' || binding?.type === 'secret_key');
       // Wrangler keeps a Preview's earlier secrets, so a removed staging token stays bound.
-      assert(deployed.every(([name, binding]) => binding.type === 'secret_text' && [...previewSecrets, ...stagingAccessNames].includes(name)), 'Preview deployment contains an unexpected secret binding');
+      assert(deployed.every(([name, binding]) => binding.type === 'secret_text' && [...previewSecrets, ...(key ? stagingKeyNames : stagingAccessNames)].includes(name)), 'Preview deployment contains an unexpected secret binding');
       assert(previewSecrets.every(name => bindings[name]?.type === 'secret_text'), 'Preview deployment is missing a required secret binding');
+      assert(!key || stagingKeyNames.every(name => bindings[name]?.type === 'secret_text'), 'The Preview did not get the staging Worker\'s key from the Preview base settings. infra sets it and may have changed it during this run: run it again');
       assert(isDeepStrictEqual(after, before), 'Native Preview deployment unexpectedly changed active production');
       if (plan.target === 'shared') {
         const url = address(preview.urls);
@@ -277,13 +283,17 @@ async function deployShared(plan, options) {
 
 // `stagingDeploy` is given when the site has a staging Worker: pull requests, dev and
 // refreshes then go through it (staging-worker.mjs), and the live Worker loses its
-// workers.dev addresses with main's next deploy.
-export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = process.env, execute = run, github, cloudflare, runId, stagingDeploy, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
+// workers.dev addresses with main's next deploy. `stagingKey` comes with it and says
+// whether that Worker has a key of its own, which then replaces the shared token.
+export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = process.env, execute = run, github, cloudflare, runId, stagingDeploy, stagingKey, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
   if (plan.target === 'pr') assertPullRequestPlan(plan);
   if (plan.target === 'pr' || plan.shown_pr) await assertBaseWorker(plan, github);
   else if (plan.target === 'staging') await assertGrantedByMain(plan, github);
   const values = readSecrets(envFile);
-  const access = stagingAccess(plan, env);
+  const throughStaging = Boolean(stagingDeploy) && plan.target !== 'production' && plan.project.preview_mode === 'native';
+  // Before anything is written or migrated: half a key stops the run here.
+  const key = throughStaging && stagingKey ? await stagingKey(plan, { cloudflare, pause }) : false;
+  const access = key ? undefined : stagingAccess(plan, env);
   const secrets = { ...selectValues(values, plan.project.runtime_secrets), ...access };
   const release = JSON.parse(readFileSync(join(bundleRoot, 'vinext-release.json'), 'utf8'));
   assert(isDeepStrictEqual(release, { repo: plan.repo, sha: plan.sha, target: plan.target, worker: plan.project.worker_name }), 'Artifact release does not match dispatch');
@@ -308,6 +318,7 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
   let config = stagingDeploy && plan.target === 'production' ? { ...bundle.config, workers_dev: false, preview_urls: false } : bundle.config;
   const previewSecrets = [...plan.project.runtime_secrets, ...Object.keys(access ?? {})];
   if (access) config = { ...wrapEntry(configPath, config), secrets: { required: previewSecrets } };
+  else if (key) config = wrapEntry(configPath, config, { key });
   else if (usesStagingAccess(plan)) console.log('No staging access token is configured; this Preview cannot reach staging sites behind the login');
   writeFileSync(configPath, JSON.stringify(config));
   // A shared plan is checked in deployShared, once it is known what is shown.
@@ -315,8 +326,8 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
   // An unmerged PR's SQL never runs; prepare already refuses PR plans with migrations.
   const migrated = plan.target === 'staging' && applyD1Migrations(plan, { bundleRoot, wranglerBin, env, execute });
   if (migrated && !await isCurrent(plan, github)) return { state: 'superseded' };
-  const native = { config, configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId };
-  if (stagingDeploy && plan.target !== 'production' && plan.project.preview_mode === 'native') return stagingDeploy(plan, native);
+  const native = { config, configPath, secrets, previewSecrets, key, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId };
+  if (throughStaging) return stagingDeploy(plan, native);
   if (plan.target === 'shared') {
     const result = await deployShared(plan, native);
     // For main a newer push asks again. Nothing does for a pull request, and a
