@@ -52,7 +52,7 @@ function world(t, {
   };
   if (shown) workers[stage].versions.unshift(version(shown.number ? label(shown.number) : `${repo}@${other}`, `run-${shown.run}-x`, ['EXAMPLE_APP_CODE', 'EXAMPLE_ORIGIN'].map(secret)));
   if (old) workers[live].previews.staging = { ...version(label(old), 'run-1-x'), env: {} };
-  const state = { box, workers, pulls, calls: [], uploads: [], lines: [] };
+  const state = { box, workers, pulls, calls: [], uploads: [], lines: [], waited: 0 };
   for (const method of ['log', 'error']) t.mock.method(console, method, line => state.lines.push(line));
   const fail = (code, path) => { throw new Error(`API request failed (${code}) at ${path}`); };
   const cloudflare = async path => {
@@ -70,7 +70,8 @@ function world(t, {
     if (rest.startsWith('versions/')) return found.versions.find(item => rest.endsWith(`/${item.id}`)) ?? fail(404, path);
     const [, name, latest] = /^previews\/([a-z0-9-]+)(\/deployments\/latest)?$/.exec(rest) ?? assert.fail(path);
     const preview = found.previews[name] ?? fail(404, path);
-    const urls = worker === live ? (addressed ? [] : ['https://staging.plugin.example.com']) : addressed ? [`https://${name}.staging.plugin.example.com`] : unaddressed;
+    const late = state.addressAfter !== undefined && state.waited >= state.addressAfter && state.uploads.length > 0;
+    const urls = worker === live ? (addressed ? [] : ['https://staging.plugin.example.com']) : addressed || late ? [`https://${name}.staging.plugin.example.com`] : unaddressed;
     return latest ? preview : { id: 'p', name, urls };
   };
   const github = async path => state.pulls.find(item => item.number === Number(/\/pulls\/(\d+)$/.exec(path)?.[1])) ?? assert.fail(path);
@@ -94,7 +95,7 @@ function world(t, {
     on({ command, state });
   };
   const options = {
-    bundleRoot: box.path('bundle'), secretsFile: box.path('secrets.json'), wranglerBin: '/tools/wrangler.js', execute, github, cloudflare, pause: async () => {}, runId, base,
+    bundleRoot: box.path('bundle'), secretsFile: box.path('secrets.json'), wranglerBin: '/tools/wrangler.js', execute, github, cloudflare, pause: async ms => { state.waited += ms; }, runId, base,
     env: { PATH: '/bin', HOME: '/home/x', CLOUDFLARE_API_TOKEN: 't', CLOUDFLARE_ACCOUNT_ID: account, SERVICE_ADOPT: `${repo}:${live}`, GITHUB_EVENT_PATH: '/event' },
   };
   const settle = promise => promise.catch(error => ({ error: error.message }));
@@ -214,6 +215,31 @@ test('a Workflow in previews is refused only where the staging Worker takes the 
   const after = world(t, { wrangler: flow(), base: flow() });
   assert.match((await after.deploy()).error, /Workflow/);
   assert.equal(untouchedLive(after), true);
+});
+
+test('an address that takes a while to show is waited for, up to about 20 seconds', async t => {
+  // Cloudflare lists it `after` this many milliseconds.
+  for (const [after, last] of [[0, `deploy to ${stage}`], [6000, `deploy to ${stage}`], [18000, `deploy to ${stage}`], [60000, `preview staging to ${live}`]]) {
+    const state = world(t, { addressed: false, old: 12 });
+    state.addressAfter = after;
+    assert.equal((await state.deploy()).state, 'deployed', String(after));
+    assert.equal(state.calls.at(-1), last, String(after));
+    if (after === 60000) assert.ok(state.waited >= 18000 && state.waited <= 22000, String(state.waited));
+  }
+});
+
+test('a Preview that has the address already is not replaced by the placeholder', async t => {
+  const state = world(t, { previews: ['pr-12'] });
+  assert.equal((await state.deploy()).state, 'deployed');
+  assert.deepEqual(state.calls, [`preview pr-12 to ${stage}`, `deploy to ${stage}`]);
+  assert.deepEqual(state.uploads.map(upload => upload.main), ['export default {};', 'export default {};']);
+});
+
+test('a pull request that is gone keeps its Preview, old secret or not', async t => {
+  let looks = 0;
+  const state = world(t, { shown: { run: 1 }, previews: ['pr-12'], on: ({ path, state: now }) => { if (path?.endsWith('/previews/pr-12/deployments/latest') && looks++ === 0) now.pulls = [closed(12)]; } });
+  state.workers[stage].previews['pr-12'].env = { GONE_SECRET: { type: 'secret_text' } };
+  assert.deepEqual([await state.deploy(), state.calls], [{ state: 'superseded' }, []]);
 });
 
 test('a secret that is no longer sent goes with the Preview that held it', async t => {

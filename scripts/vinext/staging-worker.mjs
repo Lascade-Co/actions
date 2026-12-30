@@ -295,9 +295,10 @@ export async function hasAddress({ account_id, worker }, number, { cloudflare, p
     execute(process.execPath, [wranglerBin, 'preview', '--name', `pr-${number}`, '--config', configPath, '--json', '--ignore-base-config', '--message', 'placeholder', '--tag', `placeholder-${randomUUID().slice(0, 8)}`],
       { cwd: dirname(configPath), env, stdio: ['ignore', 'ignore', 'inherit'] });
   });
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // Cloudflare may list it a little later: 20 seconds in all.
+  for (let look = 0; look <= 10; look++) {
+    if (look > 0) await pause(2000);
     if (await found()) return true;
-    if (attempt < 2) await pause(2000);
   }
   return false;
 }

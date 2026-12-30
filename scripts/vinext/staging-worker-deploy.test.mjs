@@ -256,7 +256,8 @@ test('a Preview that holds a secret no longer sent is made again', async t => {
     await run(kept, plan);
     assert.equal(kept.calls[0], `preview ${name} to ${stage}`);
   }
-  const gone = world(t, { pulls: [pull(42, { state: 'closed' })] });
+  // It closes after the run's first look.
+  const gone = world(t, { on: ({ path, state }) => { if (path?.endsWith('/previews/pr-42/deployments/latest')) state.pulls = [pull(42, { state: 'closed' })]; } });
   gone.workers[stage].previews['pr-42'] = { id: 'x', annotations: {}, env: { GONE_SECRET: { type: 'secret_text' } } };
   await run(gone, forPull());
   assert.deepEqual(gone.calls, []);
