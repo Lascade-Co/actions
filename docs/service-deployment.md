@@ -322,17 +322,23 @@ The commit gets two statuses: `service-deploy/preview` links the first address,
 - **What a pull request may use** is `previews` alone, at both levels of the config; a
   VPC service keeps its id. `limits`, `placement` and `observability` count only if they
   are in `previews`. `previews` may not name a Workflow, whose name the account shares,
-  or a Durable Object class of the service's own or on the live Worker.
+  or a Durable Object class of the service's own or on the live Worker. While the
+  address is still on the live Worker, the rules there hold instead.
 - **Closing.** Its own Preview is deleted. If staging shows it, the most recently
   updated open pull request takes its place, or the placeholder comes back and the
-  staging secrets are deleted.
+  staging secrets are deleted. Closing another one changes nothing, also while a draft
+  is shown.
 - **The live Worker** is only read. A change of its version, secrets or schedules during
   the run fails it.
 - **Without one.** The [shared staging Preview](#shared-staging-preview) is used as
   before, and the log says so, when Cloudflare answers 400, 401, 403 or 404, when the
-  Worker of that name is another repo's, or when a Preview on it has no
-  `pr-<N>.staging.<domain>` address yet. Another answer stops the run; a closed pull
-  request leaves the live Worker's Preview first.
+  Worker of that name is another repo's, or while `staging.<domain>` is not on it yet.
+  Another answer stops the run.
+- **Whether the address is there** is asked until the staging Worker has shown a pull
+  request once: a Preview `pr-<N>` with only the placeholder is made, and its address
+  read. From then on no pull request goes to the live Worker again.
+- **When something fails on a close,** both Workers are tried before the error is
+  reported. Running the job again finishes what is left.
 
 **Switching over.** The Preview `staging` on the live Worker keeps serving until its
 address moves to the staging Worker. It is deleted when the pull request it shows
