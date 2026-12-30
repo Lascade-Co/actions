@@ -138,7 +138,8 @@ export async function shownOnStaging(info, cloudflare) {
     if (repo?.toLowerCase() === info.repo.toLowerCase() && run) return { shown: { number: number && Number(number), run: Number(run) }, secrets };
     check(!/^Lascade-Co\//i.test(message), 'not-ours', notOurs);
   }
-  check(bindings.every(binding => stagingKeyNames.includes(binding.name)), 'not-ours', notOurs);
+  // Part of a key passes here too: hasKey says what is wrong with it.
+  check(bindings.every(binding => binding.type === 'secret_text' && stagingKeyNames.includes(binding.name)), 'not-ours', notOurs);
   return { shown: undefined, secrets };
 }
 
@@ -157,7 +158,7 @@ async function hasKey({ account_id, worker }, held, cloudflare, pause) {
   try { found = await patiently(() => cloudflare(`/accounts/${account_id}/workers/workers/${worker}`), { pause }); }
   catch (error) {
     const keyed = stagingKeyNames.some(name => held.includes(name));
-    check(!keyed || !/^API request failed \(403\)/.test(error.message), 'key', `The deploy token may not read the Preview base settings of ${worker} (403), which its staging key needs. Give the token the Workers role Editor on ${worker}, then run this again`);
+    check(!keyed || !/^API request failed \(403\)/.test(error.message), 'key', `The deploy token may not read the Preview base settings of ${worker} (403), which its staging key needs. Give the token the role Workers Admin for the whole account, then run this again`);
     if (keyed || !/^API request failed \((?:400|401|403|404)\)/.test(error.message)) throw error;
     console.log(`The deploy token could not read the Preview base settings of ${worker}, which holds no staging key: none is used.`);
     return false;

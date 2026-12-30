@@ -227,6 +227,30 @@ test('a placeholder with only the staging key on it is still the placeholder, fo
   await assert.rejects(shownOnStaging({ ...site, worker: 'example-web-staging' }, cloudflare([...key, { type: 'kv_namespace', name: 'KV' }])), { code: 'not-ours' });
 });
 
+test('a staging Worker that was never deployed to is ours when infra put the key on it, in a version of its own', async () => {
+  const secret = name => ({ type: 'secret_text', name }), key = stagingKeyNames.map(secret);
+  // Newest first: every secret `infra` writes makes a version, without our message.
+  const world = (versions, base = { env: Object.fromEntries(stagingKeyNames.map(name => [name, { type: 'secret_text' }])) }) => async path => {
+    const listed = versions.map(({ message }, index) => ({ id: `v${index}`, metadata: { created_on: new Date(1e12 - index * 1000).toISOString() }, annotations: message ? { 'workers/message': message, 'workers/tag': 'run-5-x' } : {} }));
+    if (path.endsWith('/deployments')) return { deployments: [{ versions: [{ version_id: 'v0', percentage: 100 }] }] };
+    if (path.includes('/versions?')) return { items: path.endsWith('&page=1') ? listed : [] };
+    if (path.includes('/versions/')) return { resources: { bindings: versions[Number(path.at(-1))].bindings } };
+    return { id: 'w', previews_base_config: base };
+  };
+  const stage = { ...site, worker: 'example-web-staging' };
+  const written = [{ bindings: key }, { bindings: key.slice(0, 2) }, { bindings: key.slice(0, 1) }, { bindings: [] }];
+  assert.deepEqual(await shownOnStaging(stage, world(written)), { shown: undefined, secrets: [...stagingKeyNames].sort() });
+  assert.equal(await stagingKey(plan, { cloudflare: world(written) }), true);
+  // On top of a deploy of ours it still shows what that one did.
+  const deployed = [{ bindings: [...key, secret('APP_SECRET')] }, { bindings: [secret('APP_SECRET')], message: `${site.repo}#7@${'a'.repeat(40)}` }];
+  assert.deepEqual((await shownOnStaging(stage, world(deployed))).shown, { number: 7, run: 5 });
+  assert.equal(await stagingKey(plan, { cloudflare: world(deployed) }), true);
+  for (const from of [1, 2]) await assert.rejects(stagingKey(plan, { cloudflare: world(written.slice(from)) }), /staging key of example-web-staging is incomplete.*infra/);
+  for (const bindings of [[...key, secret('OTHER')], [secret('OTHER')], [...key, { type: 'r2_bucket', name: 'FILES' }], [...key.slice(1), { type: 'plain_text', name: stagingKeyNames[0] }]]) {
+    await assert.rejects(stagingKey(plan, { cloudflare: world([{ bindings }]) }), { code: 'not-ours' });
+  }
+});
+
 test('an answer about the key that says nothing stops the run, and a passing fault is asked again', async t => {
   t.mock.method(console, 'log', () => {});
   const seen = [];
@@ -245,7 +269,7 @@ test('an answer about the key that says nothing stops the run, and a passing fau
   // Today's deploys go on with a token that may not read this, unless there is a key.
   for (const status of [400, 401, 403, 404]) assert.equal(await stagingKey(plan, { cloudflare: cloudflare(status), pause }), false);
   held = stagingKeyNames.slice(0, 1);
-  await assert.rejects(stagingKey(plan, { cloudflare: cloudflare(403), pause }), /deploy token may not read the Preview base settings of example-web-staging \(403\).*Editor.*example-web-staging/);
+  await assert.rejects(stagingKey(plan, { cloudflare: cloudflare(403), pause }), /deploy token may not read the Preview base settings of example-web-staging \(403\).*Workers Admin.*whole account/);
   for (const status of [400, 401, 404]) await assert.rejects(stagingKey(plan, { cloudflare: cloudflare(status), pause }), new RegExp(`failed \\(${status}\\)`));
   held = [];
   assert.deepEqual(waited, []);
