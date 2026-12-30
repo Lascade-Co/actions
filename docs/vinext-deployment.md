@@ -231,7 +231,8 @@ that let this Worker in. It is three secrets, which the runner knows only by nam
 
 With only some of them there, pull requests, `dev` and refreshes stop before they deploy
 anything: let `infra` run, then run them again. Production never looks at the key. A
-project may not use the three names itself.
+project may not use the three names itself. The deploy token needs the role Workers Admin
+for the whole account: it reads the base settings and deletes Previews.
 
 ## Shared staging Preview
 
