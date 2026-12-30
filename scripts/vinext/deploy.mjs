@@ -38,6 +38,7 @@ export async function isCurrent(plan, github) {
 export function cloudflareEnvironment(plan, env) {
   const childEnv = { ...env, CLOUDFLARE_ACCOUNT_ID: plan.project.account_id, WRANGLER_SEND_METRICS: 'false', CI: 'true' };
   for (const key of Object.keys(childEnv)) if (key === 'CLOUDFLARE_ENV' || key === 'GH_TOKEN' || key === 'GITHUB_TOKEN' || key.startsWith('INFISICAL_') || stagingAccessNames.includes(key) || plan.project.runtime_secrets.includes(key)) delete childEnv[key];
+  for (const name of plan.project.kept_secrets ?? []) delete childEnv[name];
   return childEnv;
 }
 
@@ -153,16 +154,24 @@ export async function activeOrUndefined(cloudflare, workerPath) {
   }
 }
 
-async function checkVersions(plan, cloudflare, workerPath, latest, before, vars) {
+function checkKeptSecrets(plan, bindings) {
+  for (const name of plan.project.kept_secrets ?? []) {
+    assert(bindings.some(binding => binding.type === 'secret_text' && binding.name === name),
+      `Production Worker is missing required secret ${name}. Set it on the Worker before deploying`);
+  }
+}
+
+async function checkVersions(plan, cloudflare, workerPath, latest, before, config) {
   const active = new Set(before.versions.map(version => version.version_id));
   const liveBindings = [];
   for (const id of new Set([latest.id, ...active])) {
     const version = await cloudflare(`${workerPath}/versions/${id}`);
     const bindings = version.resources?.bindings;
-    assertSecretBindings(bindings, plan.project.runtime_secrets);
+    assertSecretBindings(bindings, config.secrets.required);
+    if (id === latest.id) checkKeptSecrets(plan, bindings);
     if (active.has(id)) liveBindings.push(...bindings);
   }
-  if (plan.target === 'production') warnDroppedVars(liveBindings, vars);
+  if (plan.target === 'production') warnDroppedVars(liveBindings, config.vars);
 }
 
 export async function deployNative(plan, { config, configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId, previewUrl }) {
@@ -170,11 +179,12 @@ export async function deployNative(plan, { config, configPath, secrets, previewS
   const nativePreview = ['staging', 'pr', 'shared'].includes(plan.target);
   const workerPath = `/accounts/${plan.project.account_id}/workers/scripts/${plan.project.worker_name}`;
   const before = await activeOrUndefined(cloudflare, workerPath);
+  if (plan.target === 'production' && !before) checkKeptSecrets(plan, []);
   if (plan.target === 'production' && before) {
     const versions = await listVersions(cloudflare, workerPath);
     const latest = newest(versions);
     assert(latest, 'Existing Worker has no version history');
-    await checkVersions(plan, cloudflare, workerPath, latest, before, config.vars);
+    await checkVersions(plan, cloudflare, workerPath, latest, before, config);
   }
   const directory = mkdtempSync(join(tmpdir(), 'vinext-secrets-'));
   try {
@@ -233,7 +243,7 @@ export async function deployNative(plan, { config, configPath, secrets, previewS
     }
     assert(uploaded?.id === after.versions[0].version_id, 'Production active version differs from the uploaded source');
     const version = await cloudflare(`${workerPath}/versions/${after.versions[0].version_id}`);
-    assertRequiredSecretBindings(version.resources?.bindings, plan.project.runtime_secrets);
+    assertRequiredSecretBindings(version.resources?.bindings, config.secrets.required);
     return { state: 'deployed', version_id: after.versions[0].version_id };
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
@@ -338,7 +348,7 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
   const latest = newest(versions);
   assert(latest, 'Initialize the Worker once before enabling central deployments');
   const priorPreview = newest(versions, 'dev');
-  await checkVersions(plan, cloudflare, workerPath, latest, before, config.vars);
+  await checkVersions(plan, cloudflare, workerPath, latest, before, config);
   const directory = mkdtempSync(join(tmpdir(), 'vinext-secrets-'));
   try {
     const secretsPath = join(directory, 'secrets.json');
@@ -365,7 +375,7 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
       assert(after.versions.length === 1 && after.versions[0].version_id === uploaded.id && after.versions[0].percentage === 100, 'Production version is not receiving 100% traffic');
       assert(newest(afterVersions, 'dev')?.id === priorPreview?.id, 'Production deploy changed the dev preview alias');
       const version = await cloudflare(`${workerPath}/versions/${uploaded.id}`);
-      assertRequiredSecretBindings(version.resources?.bindings, plan.project.runtime_secrets);
+      assertRequiredSecretBindings(version.resources?.bindings, config.secrets.required);
     }
     return { state: 'deployed', version_id: uploaded.id };
   } finally { rmSync(directory, { recursive: true, force: true }); }

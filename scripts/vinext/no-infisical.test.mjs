@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { prepare, validateDispatch } from './config.mjs';
+import { stagingConfig } from './staging-worker.mjs';
+import { prepare, sanitizeConfig, validateDispatch } from './config.mjs';
 import { projectFromSource } from './source.mjs';
 import { exportSecrets, loadSecrets } from './secrets.mjs';
 import { deploy } from './deploy.mjs';
@@ -289,4 +290,79 @@ test('configured nonempty slugs require both Universal Auth credentials even whe
       assert.throws(() => statSync(file), { code: 'ENOENT' }, 'missing credentials must not silently export an empty snapshot');
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+function withSecrets(required, dispatch = payload, native = true) {
+  const fixture = source();
+  if (!native) delete fixture.wrangler.previews;
+  fixture.wrangler.env.production.secrets = { required };
+  const plan = prepare(dispatch, projectFromSource(dispatch, fixture, {}));
+  const config = {
+    name: plan.project.worker_name, account_id: plan.project.account_id,
+    main: 'index.mjs', assets: { directory: '../client', binding: 'ASSETS' }, no_bundle: true,
+    workers_dev: true, preview_urls: true, kv_namespaces: fixture.wrangler.kv_namespaces,
+    previews: fixture.wrangler.previews, secrets: { required: ['GENERATED'] },
+  };
+  return { plan, config };
+}
+
+test('Worker secret names are validated and scoped to production without Infisical', () => {
+  for (const names of ['KEY', null, [['KEY']], ['KEY', 'KEY'], ['PATH'], ['NEXT_PUBLIC_KEY'], ['APP_KV'], ['ASSETS']]) {
+    assert.throws(() => withSecrets(names), /secret/i);
+  }
+  const { plan, config } = withSecrets(['KEY'], { ...payload, project_slug: 'example' });
+  assert.deepEqual(sanitizeConfig(config, plan).secrets.required, []);
+  const alias = withSecrets(['KEY'], payload, false);
+  assert.throws(() => sanitizeConfig({ ...alias.config, vars: { KEY: 'fixture' } }, alias.plan), /plaintext/);
+});
+
+test('Preview and staging Worker configs omit production requirements', t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const dispatch = { ...payload, branch: 'feature', pr_number: 1 };
+  const { plan, config } = withSecrets(['LIVE_KEY'], dispatch);
+  assert.equal(JSON.stringify(plan).includes('LIVE_KEY'), false);
+  assert.match(warnings.mock.calls[0].arguments[0], /Staging.*production Worker/);
+  const clean = sanitizeConfig(config, plan);
+  assert.deepEqual(clean.secrets.required, []);
+  assert.deepEqual(stagingConfig(clean, plan).secrets.required, []);
+  const fixture = source();
+  fixture.wrangler.env.staging.secrets = { required: ['TEST_KEY'] };
+  assert.throws(() => prepare(dispatch, projectFromSource(dispatch, fixture, {})), /staging.*TEST_KEY.*project_slug/i);
+});
+
+for (const native of [false, true]) test(`keep named Worker secrets without sending values (native=${native})`, async t => {
+  const { plan, config } = withSecrets(['KEY'], payload, native);
+  const root = mkdtempSync(join(tmpdir(), 'vinext-keep-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bundleRoot = join(root, 'bundle'), envFile = join(root, 'runtime.json');
+  mkdirSync(join(bundleRoot, 'server'), { recursive: true });
+  mkdirSync(join(bundleRoot, 'client'));
+  writeFileSync(join(bundleRoot, 'server/index.mjs'), 'export default {};');
+  writeFileSync(join(bundleRoot, 'server/wrangler.json'), JSON.stringify(sanitizeConfig(config, plan)));
+  writeFileSync(join(bundleRoot, 'vinext-release.json'), JSON.stringify({ repo: plan.repo, sha: plan.sha, target: plan.target, worker: plan.project.worker_name }));
+  const held = [{ name: 'KEY', type: 'secret_text' }];
+  async function publish(before, after) {
+    await exportSecrets(plan, { file: envFile, kind: 'runtime', env: unreadableEnv, fetcher: neverFetch });
+    let tag;
+    return deploy(plan, {
+      bundleRoot, envFile, wranglerBin: 'mock', env: { KEY: 'fixture' }, github: async () => payload,
+      cloudflare: async path => {
+        const id = tag ? 'new' : 'old';
+        if (path.endsWith('/deployments')) return { deployments: [{ versions: [{ version_id: id, percentage: 100 }] }] };
+        if (path.includes('/versions?')) return { items: path.endsWith('page=1') ? [{ id, metadata: { created_on: '2026-01-01' }, annotations: { 'workers/tag': tag } }] : [] };
+        return { resources: { bindings: tag ? after : before } };
+      },
+      execute: (_, args, options) => {
+        assert.ok(after, 'unexpected upload');
+        tag = args[args.indexOf('--tag') + 1];
+        assert.equal(options.env.KEY, undefined);
+        assert.equal(readFileSync(args[args.indexOf('--secrets-file') + 1], 'utf8'), '{}');
+        assert.deepEqual(JSON.parse(readFileSync(args[args.indexOf('--config') + 1])).secrets.required, ['KEY']);
+      },
+    });
+  }
+  await assert.rejects(publish([]), /missing.*KEY/i);
+  await assert.rejects(publish([...held, { name: 'OTHER', type: 'secret_text' }]), /Unexpected remote secrets/);
+  await assert.rejects(publish(held, []), /missing a required runtime secret/);
+  assert.equal((await publish(held, held)).state, 'deployed');
 });

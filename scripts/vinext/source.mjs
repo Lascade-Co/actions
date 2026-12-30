@@ -101,6 +101,10 @@ export function projectFromSource(payload, { pkg, wrangler, submodule_repos }, v
   const target = dispatchTarget(payload);
   // The previews block is each repository's runner-side opt-in to PR Previews.
   assert(!['pr', 'shared'].includes(target) || nativePreview, 'PR Previews require a native previews block in the source Wrangler configuration');
+  const required = payload.project_slug ? undefined : wrangler.env?.[sourceEnvironment(target)]?.secrets?.required;
+  if (!payload.project_slug && target !== 'production' && wrangler.env?.production?.secrets?.required?.length) {
+    console.warn('Staging has no access to secrets kept on the production Worker. Supply separate staging values through project_slug if needed');
+  }
   const productionBehavior = behavior(wrangler);
   validateRateLimits(wrangler.ratelimits);
   validateWorkerBehavior(productionBehavior);
@@ -149,6 +153,7 @@ export function projectFromSource(payload, { pkg, wrangler, submodule_repos }, v
     build_script: 'build:vinext', check_scripts: ['check:deploy'], submodule_repos,
     ...(omitted_settings.length ? { omitted_settings } : {}),
     build_variables: build, runtime_secrets: runtime,
+    ...(required !== undefined ? { kept_secrets: required } : {}),
     preview_mode: nativePreview ? 'native' : 'alias', preview_name: nativePreview ? target === 'pr' ? `pr-${payload.pr_number}` : target === 'shared' ? 'staging' : 'stg' : undefined,
     preview_config: nativePreview ? wrangler.previews : undefined,
     environments,
