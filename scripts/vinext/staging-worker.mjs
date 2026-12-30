@@ -52,10 +52,12 @@ export async function hasStagingWorker({ account_id, worker }, cloudflare, optio
 // `limit` milliseconds.
 export async function provenStagingWorker({ repo, account_id, worker }, cloudflare, { limit = 12000, pause, log = console.log } = {}) {
   let timer, over = false;
+  const abandoned = new AbortController();
   const late = new Promise((_, reject) => { timer = setTimeout(() => { over = true; reject(new Error('no answer in time')); }, limit); });
+  const asking = path => cloudflare(path, { signal: abandoned.signal });
   const ask = async () => {
-    if (!await hasStagingWorker({ account_id, worker }, cloudflare, { pause, stopped: () => over })) throw new Error('there is none, or the deploy token cannot reach it');
-    await patiently(() => shownOnStaging({ repo, account_id, worker: stagingWorkerName(worker) }, cloudflare), { pause, stopped: () => over });
+    if (!await hasStagingWorker({ account_id, worker }, asking, { pause, stopped: () => over })) throw new Error('there is none, or the deploy token cannot reach it');
+    await patiently(() => shownOnStaging({ repo, account_id, worker: stagingWorkerName(worker) }, asking), { pause, stopped: () => over });
   };
   try {
     await Promise.race([ask(), late]);
@@ -63,7 +65,11 @@ export async function provenStagingWorker({ repo, account_id, worker }, cloudfla
   } catch (error) {
     log(`No staging Worker taken into account, so the live Worker keeps the addresses wrangler.jsonc gives it: ${error.message}`);
     return false;
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    // A request that still hangs would keep the run open.
+    abandoned.abort();
+  }
 }
 
 // The code and how it is built. Everything else on the staging Worker comes from

@@ -68,7 +68,7 @@ async function cli(t, command, env, respond) {
     writeFileSync(join(root, 'out'), '');
     process.argv[2] = command;
     process.exitCode = undefined;
-    globalThis.fetch = async url => { const value = await respond(new URL(url)); return value instanceof Response ? value : new Response(JSON.stringify(value)); };
+    globalThis.fetch = async (url, options) => { const value = await respond(new URL(url), options); return value instanceof Response ? value : new Response(JSON.stringify(value)); };
     await import(`./cli.mjs?staging-worker=${Math.random()}`);
     return { code: process.exitCode, output: readFileSync(join(root, 'out'), 'utf8'), lines: lines.join('\n') };
   } finally {
@@ -168,6 +168,11 @@ test('CLI builds for staging only when there is a place for it', async t => {
     assert.equal(result.code, undefined, result.lines);
     assert.equal(result.output, 'skip=true\n', JSON.stringify(options));
   }
+  // With the live addresses off on main, a refusal may hide a staging Worker.
+  const off = await choose({ stageStatus: 403, main: { ...wrangler, workers_dev: false, preview_urls: false } });
+  assert.equal(off.output, 'skip=true\n');
+  assert.match(off.lines, /could not look at example-web-staging.* may still show a closed pull request.*run the workflow by hand on main/s);
+  assert.doesNotMatch((await choose({ stageStatus: 403 })).lines, /could not look/);
   // No clear answer: the run fails, and says so on main only for a site that has staging.
   for (const [options, quiet] of [[{}, true], [{ workflow: on }, false], [{ main: { ...wrangler, workers_dev: false, preview_urls: false } }, false]]) {
     const unclear = await choose({ ...options, stageStatus: 500 });
@@ -199,6 +204,27 @@ test('CLI cleanup looks at both Workers when there are two', async t => {
     assert.equal(result.code, undefined, result.lines);
     assert.match(result.output, /^state=absent$/m);
     assert.deepEqual(asked.filter(path => path.endsWith('/previews/pr-42')).map(path => path.split('/').at(-3)), workers, String(stageStatus));
+  }
+});
+
+test('CLI cleanup says where it could not look, in the log and in the comment', async t => {
+  const env = { PAYLOAD_JSON: JSON.stringify({ ...prPayload, pr_action: 'closed' }), APP_SLUG: 'example-app', RUN_URL: 'https://ci.lascade.com/?repo=actions&run=1&attempt=1', WRANGLER_BIN: '/none' };
+  for (const [off, stageStatus, said] of [[true, 403, true], [true, 404, true], [false, 403, false], [true, 200, false]]) {
+    const { respond } = answers({ stageStatus, main: { ...wrangler, workers_dev: !off, preview_urls: !off } });
+    const bodies = [];
+    const closed = (url, options) => {
+      const path = url.pathname;
+      if (options?.method === 'PATCH') { bodies.push(JSON.parse(options.body).body); return {}; }
+      if (path.endsWith('/pulls/42')) return { ...pull, state: 'closed' };
+      if (path.endsWith('/contents/package.json')) return file(pkg);
+      if (path.includes('/git/commits/')) return { tree: { sha: baseSha } };
+      if (path.includes('/git/trees/')) return { tree: [] };
+      if (path.endsWith('/comments')) return [{ id: 5, user: { type: 'Bot', login: 'example-app[bot]' }, body: '<!-- vinext-preview -->' }];
+      return respond(url);
+    };
+    const { code, lines } = await cli(t, 'cleanup', env, closed);
+    assert.equal(code, undefined, lines);
+    for (const text of [lines, bodies[0]]) assert.equal(/could not look at `?example-web-staging/.test(text) && text.includes('wrangler preview delete --name pr-42 --worker-name example-web-staging'), said, `${off} ${stageStatus} ${text}`);
   }
 });
 

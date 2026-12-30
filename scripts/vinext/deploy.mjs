@@ -14,7 +14,7 @@ export async function request(url, token, options = {}) {
   const response = await fetch(url, {
     ...options,
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', ...options.headers },
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.any([AbortSignal.timeout(30000), ...(options.signal ? [options.signal] : [])]),
   });
   assert(response.ok, `API request failed (${response.status}) at ${new URL(url).pathname}`);
   const body = await response.json();
@@ -423,7 +423,7 @@ const runUrlPattern = /^(?:https:\/\/github\.com\/Lascade-Co\/[A-Za-z0-9_.-]+\/a
 
 // The single PR comment. Every interpolated value is validated first, so the
 // body cannot carry Markdown or HTML from the payload.
-export function previewCommentBody(plan, { result, previewUrl, runUrl, staging = {}, stagingWorker = false }) {
+export function previewCommentBody(plan, { result, previewUrl, runUrl, staging = {}, stagingWorker = false, unseen }) {
   assert(plan?.target === 'pr' && Number.isInteger(plan.pr_number) && plan.pr_number >= 1 && plan.pr_number <= 9999999, 'Invalid PR Preview comment plan');
   assert(/^[a-f0-9]{40}$/.test(plan.sha), 'Invalid commit SHA');
   assert(Object.hasOwn(commentResults, result), 'Invalid comment result');
@@ -437,6 +437,7 @@ export function previewCommentBody(plan, { result, previewUrl, runUrl, staging =
     removed: `The pull request closed, so the \`${name}\` Preview was deleted. Last commit: ${commit}.`,
     absent: `The pull request closed and no Preview \`${name}\` was left to delete. Last commit: ${commit}.`,
   }[result];
+  assert(unseen === undefined || /^[a-z0-9][a-z0-9-]{0,62}$/.test(unseen), 'Invalid Worker name');
   const { state, url, shown } = staging;
   // Only for a run that also went for the shared staging Preview.
   const note = result !== 'deployed' ? undefined : {
@@ -445,7 +446,7 @@ export function previewCommentBody(plan, { result, previewUrl, runUrl, staging =
     off: '**Staging** was not updated: `main` does not switch it on yet.',
     failed: `**Staging** was not updated: that part failed. See the [run log](${runUrl}).`,
   }[state];
-  return `${previewCommentMarker}\n### PR preview \`${name}\`: ${commentResults[result]}\n\n${detail}${note ? `\n\n${note}` : ''}\n\n[Run](${runUrl})\n`;
+  return `${previewCommentMarker}\n### PR preview \`${name}\`: ${commentResults[result]}\n\n${detail}${note ? `\n\n${note}` : ''}${unseen ? `\n\nThe deploy token could not look at \`${unseen}\`. If \`${name}\` is still there, delete it by hand: \`wrangler preview delete --name ${name} --worker-name ${unseen}\`` : ''}\n\n[Run](${runUrl})\n`;
 }
 
 async function findPreviewComment(plan, github, appSlug) {
