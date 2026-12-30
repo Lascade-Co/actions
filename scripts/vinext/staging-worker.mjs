@@ -10,8 +10,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { assert, bindingKeys } from './config.mjs';
-import { activeOrUndefined, assertRequiredSecretBindings, cloudflareEnvironment, deletePreview, deployNative, isCurrent, listVersions, newest } from './deploy.mjs';
-import { isOutrun, isShowable, orNull, pullOf, runTag, shownMessage } from './shared-preview.mjs';
+import { activeOrUndefined, assertRequiredSecretBindings, cloudflareEnvironment, deletePreview, deployNative, isCurrent, listVersions, newest, removePreview } from './deploy.mjs';
+import { hasStaleSecrets, isOutrun, isShowable, orNull, pullOf, runTag, shownMessage } from './shared-preview.mjs';
+import { stagingAccessNames } from './staging-access.mjs';
 
 export const stagingWorkerName = worker => `${worker}-staging`;
 // Errors a caller may act on: `not-ours`, `no-address`, `overtaken`.
@@ -171,7 +172,8 @@ const pullAddress = number => urls => urls.filter(url => typeof url === 'string'
 // it. `plan` is a pull request's own (it wants the place, and the newest run wins)
 // or a `shared` one, which only fills in when no open pull request is shown. With
 // `empty` it is the placeholder, which only replaces a pull request that is gone.
-async function show(plan, { empty = false, github, cloudflare, runId, previewSecrets, secrets, configPath, wranglerBin, env, execute, pause }) {
+// `keepDrafts` leaves any open one where it is, a draft or one with a new base too.
+async function show(plan, { empty = false, keepDrafts = false, github, cloudflare, runId, previewSecrets, secrets, configPath, wranglerBin, env, execute, pause }) {
   assert(Number.isSafeInteger(runId) && runId > 0, 'A run id is required');
   const { repo, project } = plan;
   const worker = stagingWorkerName(project.worker_name);
@@ -182,8 +184,9 @@ async function show(plan, { empty = false, github, cloudflare, runId, previewSec
   const { shown, secrets: held } = await shownOnStaging(info, cloudflare);
   if (plan.target === 'pr') {
     if (await isOutrun(shown, { repo, number, runId, github })) return { state: 'superseded', shown: shown.number };
-  } else if (shown?.number && isShowable(await pullOf(repo, shown.number, github), repo)) {
-    return { state: 'kept', shown: shown.number };
+  } else if (shown?.number) {
+    const pull = await pullOf(repo, shown.number, github);
+    if (keepDrafts ? pull.state === 'open' : isShowable(pull, repo)) return { state: 'kept', shown: shown.number };
   }
   if (empty && !shown?.number) return { state: 'absent' };
   const { schedules } = await cloudflare(`${path}/schedules`);
@@ -229,6 +232,15 @@ export async function deployThroughStaging(plan, { config, ...options }) {
   await shownOnStaging({ repo, account_id: project.account_id, worker }, cloudflare);
   writeFileSync(configPath, JSON.stringify(stagingConfig(config, plan)));
   const view = { ...plan, project: { ...project, worker_name: worker } };
+  if (plan.target !== 'shared') {
+    // Wrangler keeps a Preview's earlier secrets, so one that holds any that is not
+    // sent now goes first. It holds nothing that cannot be made again.
+    const latest = await orNull(cloudflare(`/accounts/${project.account_id}/workers/workers/${worker}/previews/${encodeURIComponent(project.preview_name)}/deployments/latest`));
+    if (hasStaleSecrets(latest, [...options.previewSecrets, ...stagingAccessNames])) {
+      if (!await options.beforeApp()) return { state: 'superseded', staging_worker: true };
+      await removePreview(view, options);
+    }
+  }
   let result;
   if (plan.target === 'pr') {
     result = await deployNative(view, { ...options, previewUrl: pullAddress(plan.pr_number) });
@@ -261,18 +273,41 @@ export async function deployThroughStaging(plan, { config, ...options }) {
   return { ...result, staging_worker: true };
 }
 
-// Puts the placeholder back when staging shows a pull request that is gone, for a
-// service, which has nothing else to show there. `worker` is the live one.
-export async function emptyStaging({ repo, account_id, worker, sha }, options) {
+// The placeholder, as the other tool puts it there first, in an upload of its own.
+async function withPlaceholder({ account_id, worker }, extra, use) {
   const directory = mkdtempSync(join(tmpdir(), 'staging-placeholder-'));
   try {
     writeFileSync(join(directory, 'placeholder.mjs'), "export default { fetch: () => new Response('Nothing is on staging yet.', { status: 404 }) };\n");
     const configPath = join(directory, 'wrangler.json');
-    writeFileSync(configPath, JSON.stringify({ name: stagingWorkerName(worker), account_id, compatibility_date: '2025-09-01', main: 'placeholder.mjs', no_bundle: true, workers_dev: false, preview_urls: false }));
-    const plan = { target: 'shared', repo, sha, project: { account_id, worker_name: worker, runtime_secrets: [] } };
-    const result = await show(plan, { ...options, empty: true, configPath, secrets: {}, previewSecrets: [] });
-    return result.state === 'deployed' ? { state: 'cleared' } : result;
+    writeFileSync(configPath, JSON.stringify({ name: stagingWorkerName(worker), account_id, compatibility_date: '2025-09-01', main: 'placeholder.mjs', no_bundle: true, workers_dev: false, preview_urls: false, ...extra }));
+    return await use(configPath);
   } finally { rmSync(directory, { recursive: true, force: true }); }
+}
+
+// Whether a pull request's Preview on the staging Worker has our address, for a
+// staging Worker that has shown nothing yet. If its Preview does not say so, one with
+// the placeholder is made to find out: no code or secret goes there before.
+export async function hasAddress({ account_id, worker }, number, { cloudflare, pause = wait, execute, wranglerBin, env }) {
+  const path = `/accounts/${account_id}/workers/workers/${stagingWorkerName(worker)}/previews/pr-${number}`;
+  const found = async () => Boolean(pullAddress(number)((await orNull(cloudflare(path)))?.urls ?? []));
+  if (await found()) return true;
+  await withPlaceholder({ account_id, worker }, { previews: {} }, async configPath => {
+    execute(process.execPath, [wranglerBin, 'preview', '--name', `pr-${number}`, '--config', configPath, '--json', '--ignore-base-config', '--message', 'placeholder', '--tag', `placeholder-${randomUUID().slice(0, 8)}`],
+      { cwd: dirname(configPath), env, stdio: ['ignore', 'ignore', 'inherit'] });
+  });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (await found()) return true;
+    if (attempt < 2) await pause(2000);
+  }
+  return false;
+}
+
+// Puts the placeholder back when staging shows a pull request that is gone, for a
+// service, which has nothing else to show there. `worker` is the live one.
+export async function emptyStaging({ repo, account_id, worker, sha }, options) {
+  const plan = { target: 'shared', repo, sha, project: { account_id, worker_name: worker, runtime_secrets: [] } };
+  const result = await withPlaceholder({ account_id, worker }, {}, configPath => show(plan, { ...options, empty: true, keepDrafts: true, configPath, secrets: {}, previewSecrets: [] }));
+  return result.state === 'deployed' ? { state: 'cleared' } : result;
 }
 
 // A closed pull request's Preview, on the staging Worker and, from before the site

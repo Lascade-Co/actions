@@ -153,7 +153,7 @@ export async function activeOrUndefined(cloudflare, workerPath) {
   }
 }
 
-export async function deployNative(plan, { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId, previewUrl = urls => displayPreviewUrl(urls[0]) }) {
+export async function deployNative(plan, { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId, previewUrl }) {
   // Staging (stg), PR and shared Previews never change the active production deployment.
   const nativePreview = ['staging', 'pr', 'shared'].includes(plan.target);
   const workerPath = `/accounts/${plan.project.account_id}/workers/scripts/${plan.project.worker_name}`;
@@ -194,7 +194,8 @@ export async function deployNative(plan, { configPath, secrets, previewSecrets, 
         if (attempt < 5) await pause(2000);
       }
       assert(preview?.name === plan.project.preview_name && typeof preview.id === 'string' && typeof deployment?.id === 'string', 'Cloudflare returned a different Preview deployment');
-      assert(Array.isArray(preview.urls) && preview.urls.length > 0, 'Cloudflare returned no Preview URL');
+      // With `previewUrl` the caller judges the addresses, none at all included.
+      assert(previewUrl || (Array.isArray(preview.urls) && preview.urls.length > 0), 'Cloudflare returned no Preview URL');
       assert(deployment.annotations?.['workers/tag'] === tag, 'Latest Preview deployment differs from the uploaded source');
       const bindings = deployment.env ?? {};
       assert(bindings && typeof bindings === 'object' && !Array.isArray(bindings), 'Cloudflare returned no Preview bindings');
@@ -210,7 +211,7 @@ export async function deployNative(plan, { configPath, secrets, previewSecrets, 
       }
       if (plan.target !== 'pr') return { state: 'deployed', preview_name: preview.name, preview_id: preview.id, deployment_id: deployment.id };
       // Display only: an unexpected URL shape is dropped, never a failed deploy.
-      return { state: 'deployed', preview_name: preview.name, preview_id: preview.id, deployment_id: deployment.id, preview_url: previewUrl(preview.urls) };
+      return { state: 'deployed', preview_name: preview.name, preview_id: preview.id, deployment_id: deployment.id, preview_url: previewUrl ? previewUrl(preview.urls ?? []) : displayPreviewUrl(preview.urls[0]) };
     }
     assert(plan.target === 'production', 'Unsupported deployment target');
     assert(after?.versions?.length === 1 && after.versions[0].percentage === 100, 'Production version is not receiving 100% traffic');
@@ -379,7 +380,7 @@ export async function deletePreview(plan, options) {
   return removePreview(plan, options);
 }
 
-async function removePreview(plan, { wranglerBin, env = process.env, execute = run, cloudflare, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
+export async function removePreview(plan, { wranglerBin, env = process.env, execute = run, cloudflare, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
   const name = plan.project.preview_name;
   const previewPath = `/accounts/${plan.project.account_id}/workers/workers/${plan.project.worker_name}/previews/${encodeURIComponent(name)}`;
   const exists = async () => {

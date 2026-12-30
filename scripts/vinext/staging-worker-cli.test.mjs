@@ -228,6 +228,25 @@ test('CLI cleanup says where it could not look, in the log and in the comment', 
   }
 });
 
+test('CLI cleanup deletes the Preview even if the hint cannot be read', async t => {
+  const env = { PAYLOAD_JSON: JSON.stringify({ ...prPayload, pr_action: 'closed' }), APP_SLUG: 'example-app', RUN_URL: 'https://ci.lascade.com/?repo=actions&run=1&attempt=1', WRANGLER_BIN: '/none' };
+  const { asked, respond } = answers({ stageStatus: 403 });
+  let reads = 0;
+  const { code, lines, output } = await cli(t, 'cleanup', env, url => {
+    const path = url.pathname;
+    if (path.endsWith('/commits/main') && ++reads > 1) return new Response('{}', { status: 502 });
+    if (path.endsWith('/pulls/42')) return { ...pull, state: 'closed' };
+    if (path.endsWith('/contents/package.json')) return file(pkg);
+    if (path.includes('/git/commits/')) return { tree: { sha: baseSha } };
+    if (path.includes('/git/trees/')) return { tree: [] };
+    if (path.endsWith('/comments')) return [];
+    return respond(url);
+  });
+  assert.equal(code, undefined, lines);
+  assert.match(output, /^state=absent$/m);
+  assert.ok(asked.some(path => path.endsWith(`/${live}/previews/pr-42`)));
+});
+
 const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 const jobs = () => Object.fromEntries(read('.github/workflows/vinext-deploy-runner.yml').split('\njobs:\n')[1].split(/^ {2}(?=[a-z-]+:\n)/m).slice(1).map(job => [job.split(':')[0], job.split(/^ {6}- /m)]));
 

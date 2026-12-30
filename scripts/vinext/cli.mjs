@@ -129,7 +129,9 @@ try {
       const site = { account_id: plan.project.account_id, worker: plan.project.worker_name };
       const there = await hasStagingWorker(site, cloudflare);
       // With the live Worker's own addresses off on main, a refusal may hide a leftover.
-      const unseen = !there && (await siteOnMain(plan.repo, github))?.addresses_off ? stagingWorkerName(site.worker) : undefined;
+      // It is only a hint: without it the Preview is deleted all the same.
+      const off = !there && await siteOnMain(plan.repo, github).then(main => main?.addresses_off, () => false);
+      const unseen = off ? stagingWorkerName(site.worker) : undefined;
       const result = await (there ? deletePreviews : deletePreview)(plan, { wranglerBin: env.WRANGLER_BIN, cloudflare });
       output('state', result.state);
       const body = previewCommentBody(plan, { result: result.state === 'deleted' ? 'removed' : 'absent', runUrl: env.RUN_URL, unseen });
