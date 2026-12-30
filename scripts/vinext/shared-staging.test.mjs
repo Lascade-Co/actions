@@ -312,11 +312,12 @@ async function cli(t, command, env, respond) {
 }
 
 test('CLI chooses main or the next pull request, and later jobs refuse to go without that choice', async t => {
-  const respond = pulls => url => url.pathname.endsWith('/pulls') ? pulls : url.pathname.endsWith('/statuses') ? [{ context: 'vinext/preview', state: 'success' }] : url.pathname.endsWith('/commits/main') ? { sha: mainSha } : assert.fail(String(url));
-  const PAYLOAD_JSON = JSON.stringify(refresh);
-  assert.equal((await cli(t, 'choose-staging', { PAYLOAD_JSON }, respond([]))).output, `choice=0-${mainSha}\n`);
-  assert.equal((await cli(t, 'choose-staging', { PAYLOAD_JSON }, respond([pull(42)]))).output, `choice=42-${sha}\n`);
-  assert.equal((await cli(t, 'choose-staging', { PAYLOAD_JSON: JSON.stringify(prPayload) }, respond([]))).code, 1);
+  const respond = pulls => url => url.pathname.endsWith('/pulls') ? pulls : url.pathname.endsWith('/statuses') ? [{ context: 'vinext/preview', state: 'success' }] : url.pathname.endsWith('/commits/main') ? { sha: mainSha } : url.pathname.endsWith('/contents/wrangler.jsonc') ? file(JSON.stringify(wrangler))
+    : url.hostname === 'api.cloudflare.com' ? { result: { deployments: [{ versions: [{ version_id: 'v', percentage: 100 }] }] } } : assert.fail(String(url));
+  const PAYLOAD_JSON = JSON.stringify(refresh), CLOUDFLARE_API_TOKEN = 'c';
+  assert.equal((await cli(t, 'choose-staging', { PAYLOAD_JSON, CLOUDFLARE_API_TOKEN }, respond([]))).output, `choice=0-${mainSha}\n`);
+  assert.equal((await cli(t, 'choose-staging', { PAYLOAD_JSON, CLOUDFLARE_API_TOKEN }, respond([pull(42)]))).output, `choice=42-${sha}\n`);
+  assert.equal((await cli(t, 'choose-staging', { PAYLOAD_JSON: JSON.stringify(prPayload), CLOUDFLARE_API_TOKEN }, respond([]))).code, 1);
   const without = await cli(t, 'prepare', { PAYLOAD_JSON, STAGING_CHOICE: '' }, () => assert.fail('no request expected'));
   assert.equal(without.code, 1);
   assert.match(without.errors.join('\n'), /not decided/);
@@ -395,7 +396,7 @@ test('a refresh may read pull requests in every job that asks about them, and re
     assert.match(permission, /client_payload\.staging\)? && 'read' \|\| ''/, name);
   }
   const step = runner.split(/^ {6}- /m).find(found => found.startsWith('name: Report a shared staging preparation failure'));
-  assert.match(step, /if: \$\{\{ failure\(\) && github\.event\.client_payload\.staging && !github\.event\.client_payload\.pr_number && steps\.status-token\.outcome == 'success' \}\}/);
+  assert.match(step, /if: \$\{\{ failure\(\) && github\.event\.client_payload\.staging && !github\.event\.client_payload\.pr_number && steps\.status-token\.outcome == 'success' && steps\.choose\.outputs\.quiet != 'true' \}\}/);
   assert.match(step, /STATUS_STATE: failure\n[^]*cli\.mjs status\n/);
 });
 
@@ -408,7 +409,6 @@ test('the trigger mentions staging in a request only when the caller asked for i
   assert.doesNotMatch(production, /staging/);
   for (const step of [preview, manual]) assert.equal(step.match(/staging/g).length, 2, 'only inside the inputs.staging expression');
   for (const step of [preview, manual]) assert.match(step, /\$\{\{ inputs\.staging && ', "staging": true' \|\| '' \}\}\n/);
-  assert.match(last, /if: >-\n\s+\$\{\{ inputs\.staging && \(/);
   assert.match(last, /!github\.event\.pull_request\.merged/);
   assert.match(last, /"branch": "main"/);
 });

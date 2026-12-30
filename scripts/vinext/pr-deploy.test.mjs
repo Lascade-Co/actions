@@ -602,6 +602,8 @@ const cleanupResponder = ({ pull = closedPull, baseWrangler, comments = [] } = {
   const file = sourceFiles(url, baseSha, baseWrangler);
   if (file) return file;
   if (url.pathname === '/repos/Lascade-Co/example-web/pulls/42') return pull;
+  // No staging Worker in these tests; staging-worker-cli.test.mjs has one.
+  if (url.hostname === 'api.cloudflare.com' && url.pathname.endsWith('/workers/scripts/example-web-staging/deployments')) return new Response(JSON.stringify({ success: false }), { status: 404 });
   if (url.hostname === 'api.cloudflare.com' && /\/workers\/workers\/[a-z0-9-]+\/previews\/pr-42$/.test(url.pathname)) return new Response(JSON.stringify({ success: false }), { status: 404 });
   if (url.pathname === '/repos/Lascade-Co/example-web/issues/42/comments' && (options.method ?? 'GET') === 'GET') return url.searchParams.get('page') === '1' ? comments : [];
   if (url.pathname === '/repos/Lascade-Co/example-web/issues/comments/5' && options.method === 'PATCH') return {};
@@ -659,7 +661,7 @@ test('CLI cleanup is bound to the closed PR head and deletes from the base Worke
   });
   assert.equal(renamed.exitCode, undefined, renamed.errors.join('\n'));
   assert.match(renamed.outputs, /^state=absent$/m);
-  const probes = renamed.requests.filter(request => request.url.startsWith('https://api.cloudflare.com'));
+  const probes = renamed.requests.filter(request => request.url.startsWith('https://api.cloudflare.com') && request.url.includes('/previews/'));
   assert.equal(probes.length, 1);
   assert.match(probes[0].url, new RegExp(`/accounts/${'b'.repeat(32)}/workers/workers/example-web/previews/pr-42$`));
 });

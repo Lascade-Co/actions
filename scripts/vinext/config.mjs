@@ -258,8 +258,10 @@ export function sanitizeConfig(config, plan) {
   for (const key of ['build', 'alias', 'env', 'migrations', 'unsafe', 'containers']) assert(empty(config[key]), `Unsupported generated config: ${key}`);
   assert(config.no_bundle === true, 'Vinext must emit a prebuilt no_bundle Worker');
   // workers_dev may be off once a Worker serves a real route (e.g. after a domain cutover);
-  // Previews only need preview_urls, which stays mandatory.
-  assert(typeof config.workers_dev === 'boolean' && config.preview_urls === true, 'Set workers_dev explicitly and enable preview_urls');
+  // Previews of the live Worker need preview_urls. A production deploy does not, nor
+  // does a site with a staging Worker, which the build cannot know and deploy() checks.
+  const needsPreviewUrls = plan.target !== 'production' && !plan.staging_worker;
+  assert(typeof config.workers_dev === 'boolean' && (config.preview_urls === true || (config.preview_urls === false && !needsPreviewUrls)), 'Set workers_dev explicitly and enable preview_urls');
   assert(typeof config.main === 'string' && /\.(m?js)$/.test(config.main), 'Missing built Worker entry');
   assert(config.assets && typeof config.assets.directory === 'string', 'Missing built assets');
   if (p.preview_mode === 'native') assert(config.assets.binding === (p.asset_binding ?? 'ASSETS') && !p.runtime_secrets.includes(config.assets.binding), 'Built asset binding differs from source or collides with a runtime secret');

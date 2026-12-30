@@ -35,7 +35,7 @@ export async function isCurrent(plan, github) {
   return branch.sha === plan.sha;
 }
 
-function cloudflareEnvironment(plan, env) {
+export function cloudflareEnvironment(plan, env) {
   const childEnv = { ...env, CLOUDFLARE_ACCOUNT_ID: plan.project.account_id, WRANGLER_SEND_METRICS: 'false', CI: 'true' };
   for (const key of Object.keys(childEnv)) if (key === 'CLOUDFLARE_ENV' || key === 'GH_TOKEN' || key === 'GITHUB_TOKEN' || key.startsWith('INFISICAL_') || stagingAccessNames.includes(key) || plan.project.runtime_secrets.includes(key)) delete childEnv[key];
   return childEnv;
@@ -142,7 +142,7 @@ export function deploymentArgs(plan, configPath, secretsPath, tag) {
   ];
 }
 
-async function activeOrUndefined(cloudflare, workerPath) {
+export async function activeOrUndefined(cloudflare, workerPath) {
   try {
     const result = await cloudflare(`${workerPath}/deployments`);
     assert(Array.isArray(result.deployments), 'Invalid production deployment list');
@@ -153,7 +153,7 @@ async function activeOrUndefined(cloudflare, workerPath) {
   }
 }
 
-async function deployNative(plan, { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId }) {
+export async function deployNative(plan, { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId, previewUrl = urls => displayPreviewUrl(urls[0]) }) {
   // Staging (stg), PR and shared Previews never change the active production deployment.
   const nativePreview = ['staging', 'pr', 'shared'].includes(plan.target);
   const workerPath = `/accounts/${plan.project.account_id}/workers/scripts/${plan.project.worker_name}`;
@@ -210,7 +210,7 @@ async function deployNative(plan, { configPath, secrets, previewSecrets, wrangle
       }
       if (plan.target !== 'pr') return { state: 'deployed', preview_name: preview.name, preview_id: preview.id, deployment_id: deployment.id };
       // Display only: an unexpected URL shape is dropped, never a failed deploy.
-      return { state: 'deployed', preview_name: preview.name, preview_id: preview.id, deployment_id: deployment.id, preview_url: displayPreviewUrl(preview.urls[0]) };
+      return { state: 'deployed', preview_name: preview.name, preview_id: preview.id, deployment_id: deployment.id, preview_url: previewUrl(preview.urls) };
     }
     assert(plan.target === 'production', 'Unsupported deployment target');
     assert(after?.versions?.length === 1 && after.versions[0].percentage === 100, 'Production version is not receiving 100% traffic');
@@ -229,7 +229,7 @@ async function deployNative(plan, { configPath, secrets, previewSecrets, wrangle
 
 // Main switches the shared Preview on: `staging: true` in the workflow that calls
 // the Vinext trigger. A pull request's own copy of that file proves nothing.
-const stagingOnMain = async (repo, github) =>
+export const stagingOnMain = async (repo, github) =>
   workflowOnMain(repo, (await github(`/repos/${repo}/commits/main`)).sha, [/^\s*uses:.*\/vinext-deploy-trigger\.yml@/m, /^\s*staging:\s*true\s*(#.*)?$/m], github);
 
 // Puts the bundle on the shared staging Preview. `plan` is a pull request's own
@@ -254,7 +254,10 @@ async function deployShared(plan, options) {
   return deployNative(view, { ...options, beforeApp: () => isCurrent(view, github) });
 }
 
-export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = process.env, execute = run, github, cloudflare, runId, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
+// `stagingDeploy` is given when the site has a staging Worker: pull requests, dev and
+// refreshes then go through it (staging-worker.mjs), and the live Worker loses its
+// workers.dev addresses with main's next deploy.
+export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = process.env, execute = run, github, cloudflare, runId, stagingDeploy, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
   if (plan.target === 'pr') assertPullRequestPlan(plan);
   if (plan.target === 'pr' || plan.shown_pr) await assertBaseWorker(plan, github);
   else if (plan.target === 'staging') await assertGrantedByMain(plan, github);
@@ -263,7 +266,7 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
   const secrets = { ...selectValues(values, plan.project.runtime_secrets), ...access };
   const release = JSON.parse(readFileSync(join(bundleRoot, 'vinext-release.json'), 'utf8'));
   assert(isDeepStrictEqual(release, { repo: plan.repo, sha: plan.sha, target: plan.target, worker: plan.project.worker_name }), 'Artifact release does not match dispatch');
-  const bundle = validateBundle(bundleRoot, plan);
+  const bundle = validateBundle(bundleRoot, stagingDeploy ? { ...plan, staging_worker: true } : plan);
   const { configPath } = bundle;
   validateD1Migrations(bundleRoot, plan);
   // A source that opted in to a static companion Worker must stage its assets.
@@ -278,7 +281,7 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
     return isCurrent(plan, github);
   };
   // Re-sanitize on the clean runner, not just in the application build job.
-  let config = bundle.config;
+  let config = stagingDeploy && plan.target === 'production' ? { ...bundle.config, workers_dev: false, preview_urls: false } : bundle.config;
   const previewSecrets = [...plan.project.runtime_secrets, ...Object.keys(access ?? {})];
   if (access) config = { ...wrapEntry(configPath, config), secrets: { required: previewSecrets } };
   else if (usesStagingAccess(plan)) console.log('No staging access token is configured; this Preview cannot reach staging sites behind the login');
@@ -289,6 +292,7 @@ export async function deploy(plan, { bundleRoot, envFile, wranglerBin, env = pro
   const migrated = ['pr', 'shared'].includes(plan.target) ? false : applyD1Migrations(plan, { bundleRoot, wranglerBin, env, execute });
   if (migrated && !await isCurrent(plan, github)) return { state: 'superseded' };
   const native = { configPath, secrets, previewSecrets, wranglerBin, env, execute, github, cloudflare, pause, beforeApp, runId };
+  if (stagingDeploy && plan.target !== 'production' && plan.project.preview_mode === 'native') return stagingDeploy(plan, { ...native, config });
   if (plan.target === 'shared') {
     const result = await deployShared(plan, native);
     // For main a newer push asks again. Nothing does for a pull request, and a
@@ -419,7 +423,7 @@ const runUrlPattern = /^(?:https:\/\/github\.com\/Lascade-Co\/[A-Za-z0-9_.-]+\/a
 
 // The single PR comment. Every interpolated value is validated first, so the
 // body cannot carry Markdown or HTML from the payload.
-export function previewCommentBody(plan, { result, previewUrl, runUrl, staging = {} }) {
+export function previewCommentBody(plan, { result, previewUrl, runUrl, staging = {}, stagingWorker = false }) {
   assert(plan?.target === 'pr' && Number.isInteger(plan.pr_number) && plan.pr_number >= 1 && plan.pr_number <= 9999999, 'Invalid PR Preview comment plan');
   assert(/^[a-f0-9]{40}$/.test(plan.sha), 'Invalid commit SHA');
   assert(Object.hasOwn(commentResults, result), 'Invalid comment result');
@@ -427,7 +431,7 @@ export function previewCommentBody(plan, { result, previewUrl, runUrl, staging =
   const name = `pr-${plan.pr_number}`;
   const commit = `\`${plan.sha.slice(0, 7)}\` (${plan.sha})`;
   const detail = {
-    deployed: `${safePreviewUrl(previewUrl) ? `**Preview:** ${previewUrl}` : `Cloudflare did not report a usable Preview URL; see the [run log](${runUrl}).`}\n\nStaff only (Cloudflare Access). Built from commit ${commit} with staging values.`,
+    deployed: `${safePreviewUrl(previewUrl) ? `**Preview:** ${previewUrl}` : `Cloudflare did not report a usable Preview URL; see the [run log](${runUrl}).`}\n\n${stagingWorker ? 'Open it on a device with our WARP. Sign-in and payments work only on staging. If a new address does not open yet, its certificate may still be on its way: try again in a few minutes.\n\n' : 'Staff only (Cloudflare Access). '}Built from commit ${commit} with staging values.`,
     failed: `Commit ${commit} did not deploy. See the [run log](${runUrl}).`,
     superseded: `Commit ${commit} was superseded by a newer commit before it deployed.`,
     removed: `The pull request closed, so the \`${name}\` Preview was deleted. Last commit: ${commit}.`,

@@ -73,6 +73,11 @@ is checked before Infisical is read, the bindings before the build and before th
 `staging`, and main built with staging values when none is open (plan target `shared`,
 `scripts/vinext/shared-preview.mjs`, shared with the service runner). Never delete that
 Preview for lack of a PR, and keep sites without the input unchanged.
+A site whose `<worker>-staging` the deploy token can reach goes through
+`scripts/vinext/staging-worker.mjs` instead: Previews `pr-<N>` there, staging as that Worker's
+own deploy, only `previews` values, nothing that starts by itself. A 400, 401, 403 or 404
+means today's path, unchanged. A production deploy never depends on the answer. Import that file only from `cli.mjs`: the service runner downloads
+`deploy.mjs`, `source.mjs` and `config.mjs` by name. Only `main`'s own deploy writes the live Worker.
 The reusable trigger accepts source pushes and manual `workflow_dispatch`
 runs on `main` or `dev`.
 
