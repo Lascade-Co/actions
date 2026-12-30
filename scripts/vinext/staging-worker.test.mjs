@@ -245,7 +245,8 @@ test('an answer about the key that says nothing stops the run, and a passing fau
   // Today's deploys go on with a token that may not read this, unless there is a key.
   for (const status of [400, 401, 403, 404]) assert.equal(await stagingKey(plan, { cloudflare: cloudflare(status), pause }), false);
   held = stagingKeyNames.slice(0, 1);
-  await assert.rejects(stagingKey(plan, { cloudflare: cloudflare(403), pause }), /403/);
+  await assert.rejects(stagingKey(plan, { cloudflare: cloudflare(403), pause }), /deploy token may not read the Preview base settings of example-web-staging \(403\).*Editor.*example-web-staging/);
+  for (const status of [400, 401, 404]) await assert.rejects(stagingKey(plan, { cloudflare: cloudflare(status), pause }), new RegExp(`failed \\(${status}\\)`));
   held = [];
   assert.deepEqual(waited, []);
   assert.equal(await stagingKey(plan, { cloudflare: cloudflare(503, { id: 'w', previews_base_config: null }), pause }), false);

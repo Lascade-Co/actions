@@ -560,7 +560,29 @@ test('a Preview or a deploy that ends up without the whole key fails', async t =
   const preview = world(t, withKey({ on: ({ command, state }) => { if (command?.[0] === 'preview') delete state.workers[stage].previews['pr-42'].env[keyHosts]; } }));
   assert.match((await run(preview, forPull())).error, /did not get the staging Worker's key.*infra/);
   const own = world(t, withKey({ pulls: [], on: ({ command, state }) => { if (command?.[0] === 'deploy') state.workers[stage].versions[0].resources.bindings = [{ type: 'secret_text', name: 'APP_SECRET' }]; } }));
-  assert.match((await run(own, showMain())).error, /missing a required runtime secret/);
+  assert.match((await run(own, showMain())).error, /infra.*run it again/);
+});
+
+test('a key that changes during the staging deploy itself names infra, not a removal', async t => {
+  const bind = names => ({ command, state }) => { if (command?.[0] === 'deploy') state.workers[stage].versions[0].resources.bindings = names.map(name => ({ type: 'secret_text', name })); };
+  for (const options of [{ on: bind(['APP_SECRET', ...stagingKeyNames]) }, { on: bind(['APP_SECRET', keyId]) }, withKey({ on: bind(['APP_SECRET', keyId]) })]) {
+    const { error } = await run(world(t, { pulls: [], ...options }), showMain());
+    assert.match(error, /infra changed the staging key of example-web-staging during this run: run it again/);
+    assert.doesNotMatch(error, /review their removal/);
+  }
+  // Any other secret is still what it was.
+  const { error } = await run(world(t, withKey({ pulls: [], on: bind(['APP_SECRET', 'ELSE', ...stagingKeyNames]) })), showMain());
+  assert.match(error, /review their removal/);
+  const preview = world(t, withKey({ on: ({ command, state }) => { if (command?.[0] === 'preview') delete state.workers[stage].previews['pr-42'].env[keyHosts]; } }));
+  assert.match((await run(preview, forPull())).error, /infra.*run it again/);
+});
+
+test('generated variables may not use the names of the key either', () => {
+  const config = { ...bindings('production'), name: live, account_id: account, previews: bindings('staging'), targetEnvironment: 'production', main: 'index.mjs', assets: { directory: '../client', binding: 'ASSETS' }, no_bundle: true, workers_dev: false, preview_urls: false };
+  assert.ok(sanitizeConfig(config, production()));
+  for (const name of stagingKeyNames) for (const change of [{ vars: { [name]: 'hidden' } }, { previews: { ...bindings('staging'), vars: { [name]: 'hidden' } } }]) {
+    assert.throws(() => sanitizeConfig({ ...config, ...change }, production()), error => error.message.startsWith(`${name} is reserved`) && !/hidden/.test(error.message));
+  }
 });
 
 test('production never looks at the key, whatever its state', async t => {

@@ -228,7 +228,7 @@ export async function deployNative(plan, { config, configPath, secrets, previewS
       // Wrangler keeps a Preview's earlier secrets, so a removed staging token stays bound.
       assert(deployed.every(([name, binding]) => binding.type === 'secret_text' && [...previewSecrets, ...(key ? stagingKeyNames : stagingAccessNames)].includes(name)), 'Preview deployment contains an unexpected secret binding');
       assert(previewSecrets.every(name => bindings[name]?.type === 'secret_text'), 'Preview deployment is missing a required secret binding');
-      assert(!key || stagingKeyNames.every(name => bindings[name]?.type === 'secret_text'), 'The Preview did not get the staging Worker\'s key from the Preview base settings, which infra sets');
+      assert(!key || stagingKeyNames.every(name => bindings[name]?.type === 'secret_text'), 'The Preview did not get the staging Worker\'s key from the Preview base settings. infra sets it and may have changed it during this run: run it again');
       assert(isDeepStrictEqual(after, before), 'Native Preview deployment unexpectedly changed active production');
       if (plan.target === 'shared') {
         const url = address(preview.urls);

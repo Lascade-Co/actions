@@ -156,7 +156,9 @@ async function hasKey({ account_id, worker }, held, cloudflare, pause) {
   let found;
   try { found = await patiently(() => cloudflare(`/accounts/${account_id}/workers/workers/${worker}`), { pause }); }
   catch (error) {
-    if (!/^API request failed \((?:400|401|403|404)\)/.test(error.message) || stagingKeyNames.some(name => held.includes(name))) throw error;
+    const keyed = stagingKeyNames.some(name => held.includes(name));
+    check(!keyed || !/^API request failed \(403\)/.test(error.message), 'key', `The deploy token may not read the Preview base settings of ${worker} (403), which its staging key needs. Give the token the Workers role Editor on ${worker}, then run this again`);
+    if (keyed || !/^API request failed \((?:400|401|403|404)\)/.test(error.message)) throw error;
     console.log(`The deploy token could not read the Preview base settings of ${worker}, which holds no staging key: none is used.`);
     return false;
   }
@@ -262,7 +264,9 @@ async function show(plan, { empty = false, keepDrafts = false, key = false, gith
       if (attempt < 5) await pause(2000);
     }
     assert(uploaded && active?.versions?.length === 1 && active.versions[0].version_id === uploaded.id && active.versions[0].percentage === 100, 'The staging Worker does not serve what was just uploaded');
-    assertRequiredSecretBindings((await cloudflare(`${path}/versions/${uploaded.id}`)).resources?.bindings, [...previewSecrets, ...keyNames]);
+    const { bindings } = (await cloudflare(`${path}/versions/${uploaded.id}`)).resources ?? {};
+    check(!Array.isArray(bindings) || stagingKeyNames.every(name => keyNames.includes(name) === bindings.some(binding => binding.name === name)), 'key', `infra changed the staging key of ${worker} during this run: run it again`);
+    assertRequiredSecretBindings(bindings, [...previewSecrets, ...keyNames]);
     return { state: 'deployed' };
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
